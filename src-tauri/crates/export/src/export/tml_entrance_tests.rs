@@ -529,7 +529,16 @@ fn an_entrance_datum_off_the_globe_is_unwritten_and_its_start_is_surveyed() {
     let bad = project.datums.len() - 1;
     let derived = project.datum_anchor_position(bad).unwrap();
     project.datums[bad].correction = Some([100.0 - derived[0], 50.0 - derived[1]]);
-    assert!(project.validate().is_empty(), "{:?}", project.validate());
+    assert!(matches!(
+        project.validate().as_slice(),
+        [crate::models::survey::Violation::OutOfBounds {
+            field: crate::models::survey::NumberField::DatumGps {
+                field: "latitude",
+                ..
+            },
+            ..
+        }]
+    ));
     let start = station(&project, detached, 0);
     let at = project.raw_positions().xy(start).unwrap();
     assert!(

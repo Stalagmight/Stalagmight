@@ -77,6 +77,8 @@ pub struct SpeleoDbLink {
     /// Whether undo history rides pushes (#303). `None` is the legacy
     /// "not yet initialised" value. A project property, so it is shared.
     pub undo_mode: Option<UndoMode>,
+    /// Unrecognized wire token retained while the effective mode stays disabled.
+    pub undo_mode_raw: Option<String>,
 }
 
 /// Per-machine SpeleoDB sync state (`local.speleodb`). Never pushed, never in
@@ -128,20 +130,22 @@ impl LocalSync {
 /// unreadable value of a known key is dropped, an unknown key is kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalState {
-    /// Display settings (view toggles), key to stored text.
+    /// Legacy display settings decoded from pre-0.6.0 v2 files for one-time
+    /// migration into per-project app data; never written back into `.stalx`.
     pub display: BTreeMap<String, String>,
     pub speleodb: LocalSync,
     /// Keys of `local` this build does not know (a newer build's per-machine
     /// state), kept verbatim in file order and written after the known keys,
-    /// so a local-only rewrite by this build never erases them (review
-    /// finding H-frontend-wire-2). Not in a detached copy, like
-    /// `local.speleodb`.
+    /// so a local-only rewrite by this build never erases them. Not in a
+    /// detached copy, like `local.speleodb`.
     pub preserved: Vec<(String, RawJson)>,
 }
 
 impl LocalState {
+    /// Whether no writable per-machine state is present (`display` is read-only
+    /// legacy migration input and is never emitted).
     pub fn is_empty(&self) -> bool {
-        self.display.is_empty() && self.speleodb.is_empty() && self.preserved.is_empty()
+        self.speleodb.is_empty() && self.preserved.is_empty()
     }
 }
 
@@ -174,8 +178,10 @@ impl History {
 /// (tier 2): `(key, value)` pairs in file order, written after the known keys.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Preserved {
-    /// Unknown top-level members.
-    pub top: Vec<(String, RawJson)>,
+    /// Unknown members before the first known body member.
+    pub top_header: Vec<(String, RawJson)>,
+    /// Unknown members after the survey body has begun.
+    pub top_body: Vec<(String, RawJson)>,
     pub project: Vec<(String, RawJson)>,
     pub settings: Vec<(String, RawJson)>,
     /// Unknown keys of `settings.validation`.
@@ -186,7 +192,8 @@ pub struct Preserved {
 
 impl Preserved {
     pub fn is_empty(&self) -> bool {
-        self.top.is_empty()
+        self.top_header.is_empty()
+            && self.top_body.is_empty()
             && self.project.is_empty()
             && self.settings.is_empty()
             && self.validation.is_empty()
@@ -270,9 +277,8 @@ pub struct Extras {
     /// Who wrote the body, e.g. `Stalagmight 0.6.0`. The app sets its own
     /// version before every save; empty writes [`DEFAULT_GENERATOR`].
     pub generator: String,
-    /// The file's `requires` list, but for [`super::ARCHIVED_STATIONS`],
-    /// which every file this build writes lists (RS 8.1). A save refuses
-    /// names this build does not know (the body would lose what they mean).
+    /// Required features, excluding the redundant archived-stations marker.
+    /// A save refuses names this build does not know.
     pub requires: Vec<String>,
     pub speleodb: Option<SpeleoDbLink>,
     pub local: LocalState,
@@ -357,7 +363,7 @@ pub struct CountLimits {
     pub ignored_warnings: usize,
     /// File and line import hashes together.
     pub import_hashes: usize,
-    /// People over every credit object.
+    /// Total people across credits and, independently, dictionary entries.
     pub credit_people: usize,
     /// Undo and redo entries together. A history over the cap is dropped
     /// (tier 3), not refused.
@@ -541,11 +547,8 @@ pub struct Decoded {
     pub project: Project,
     pub extras: Extras,
     pub notes: Vec<DecodeNote>,
-    /// Set when an earlier build of version 2 wrote the file (its `requires`
-    /// does not list [`super::ARCHIVED_STATIONS`]): the load-time upgrade
-    /// (plan 2026-11-23 RS 8.2), computed and checked by the decode, not yet
-    /// applied. Every site that hands the project to the app applies it with
-    /// [`Self::upgrade`].
+    /// Set when the file contains legacy station aliases. The decoder checks
+    /// the upgraded project and leaves it for [`Self::upgrade`] to apply.
     pub earlier: Option<Earlier>,
 }
 

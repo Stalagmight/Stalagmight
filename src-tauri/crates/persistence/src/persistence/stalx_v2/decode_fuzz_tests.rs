@@ -127,17 +127,17 @@ struct Member {
     end: usize,
 }
 
-/// The canonical text's top-level members after the first line (which holds
-/// `format`, `version`, `solver` and `requires`). Canonical text has a
-/// newline only between records and members, and every member line starts
-/// with its key (records start with `[` or `{`).
+/// Members after the first line. Import hashes also start with a quote,
+/// but only member names have a colon after the closing quote.
 fn members(text: &str) -> Vec<Member> {
     let mut starts: Vec<(usize, String)> = Vec::new();
     let mut at = 0;
     for line in text.split_inclusive('\n') {
         if at > 0 && line.starts_with('"') {
             let key_end = line[1..].find('"').map_or(1, |i| i + 1);
-            starts.push((at, line[1..key_end].to_string()));
+            if line.as_bytes().get(key_end + 1) == Some(&b':') {
+                starts.push((at, line[1..key_end].to_string()));
+            }
         }
         at += line.len();
     }
@@ -770,7 +770,7 @@ fn mutate(text: &str, which: usize, rng: &mut Rng) -> Option<Mutant> {
                 .and_then(|i| line_rows.get(i + 1))?;
             let to = shot_to(text, *first_shot)?;
             let row = format!(
-                ",\n{{\"id\":42000,\"color\":\"#000\",\"direction\":\"in\",\"quality\":1.0,\"start\":{}}},\n[\"zz-loop\",{},3.0,0.0,0.0,0.0,0.0]",
+                ",\n{{\"id\":42000,\"color\":\"#000\",\"direction\":\"in\",\"sigma_scale\":1.0,\"start\":{}}},\n[\"zz-loop\",{},3.0,0.0,0.0,0.0,0.0]",
                 &text[start.0..start.1],
                 &text[to.0..to.1]
             );
@@ -929,7 +929,7 @@ fn mutate(text: &str, which: usize, rng: &mut Rng) -> Option<Mutant> {
                 let base: u64 = 1_500_000_000;
                 let _ = write!(
                     extra,
-                    ",\n{{\"id\":42001,\"color\":\"#000\",\"direction\":\"in\",\"quality\":1.0,\"start\":{}}}",
+                    ",\n{{\"id\":42001,\"color\":\"#000\",\"direction\":\"in\",\"sigma_scale\":1.0,\"start\":{}}}",
                     &text[start.0..start.1]
                 );
                 for k in 0..100_000u64 {

@@ -160,6 +160,13 @@ pub enum Repair {
         counter: CounterKind,
         to: u64,
     },
+    /// An invalid `project.id` was cleared so a fresh UUID can be minted on save.
+    ClearedInvalidProjectId,
+    /// A section with an invalid colour string got a palette colour.
+    ResetSectionColor {
+        id: SectionId,
+        color: String,
+    },
 }
 
 impl fmt::Display for Repair {
@@ -246,6 +253,10 @@ impl fmt::Display for Repair {
             Self::RenamedSection { id, name } => write!(f, "Section {id} is now named {name:?}"),
             Self::RaisedCounter { counter, to } | Self::LoweredCounter { counter, to } => {
                 write!(f, "the next {counter} id is now {to}")
+            }
+            Self::ClearedInvalidProjectId => write!(f, "cleared an invalid project id"),
+            Self::ResetSectionColor { id, color } => {
+                write!(f, "reset Section {id} colour to {color}")
             }
         }
     }
@@ -400,6 +411,7 @@ fn stage(v: &Violation) -> u8 {
         | Violation::DanglingArchivedOwner { .. }
         | Violation::ArchivedUnderHistory { .. }
         | Violation::ArchivedOwnerCycle { .. }
+        | Violation::ArchivedOwnerOutOfOrder { .. }
         | Violation::HandMoveOffLine { .. }
         | Violation::DanglingSection { .. } => 1,
         Violation::RepeatedStationInChain { .. }
@@ -418,7 +430,9 @@ fn stage(v: &Violation) -> u8 {
         | Violation::CounterOutOfRange { .. }
         | Violation::NonFinite { .. }
         | Violation::OutOfBounds { .. }
-        | Violation::TooManyShots { .. } => 4,
+        | Violation::TooManyShots { .. }
+        | Violation::InvalidProjectId { .. }
+        | Violation::InvalidSectionColor { .. } => 4,
     }
 }
 
@@ -697,7 +711,10 @@ fn repair_pass(p: &mut Project, violations: &[Violation], repairs: &mut Vec<Repa
             | Violation::ArchivedUnderHistory {
                 station, archived, ..
             }
-            | Violation::ArchivedOwnerCycle { station, archived } => {
+            | Violation::ArchivedOwnerCycle { station, archived }
+            | Violation::ArchivedOwnerOutOfOrder {
+                station, archived, ..
+            } => {
                 owners.entry(*station).or_default().insert(*archived);
             }
             // A4: the station takes back the identity of the record naming
@@ -816,9 +833,25 @@ fn repair_pass(p: &mut Project, violations: &[Violation], repairs: &mut Vec<Repa
             Violation::TooManyShots { .. } => {}
             // No JSON number is non-finite; nothing to repair.
             Violation::NonFinite { .. } => {}
-            // A distance or coordinate past its bound (B-derived-solver-3) is
-            // not guessed at: such a file stays refused.
+            // A distance or coordinate past its bound is not guessed at:
+            // such a file stays refused.
             Violation::OutOfBounds { .. } => {}
+            Violation::InvalidProjectId { .. } => {
+                if p.id.take().is_some() {
+                    repairs.push(Repair::ClearedInvalidProjectId);
+                }
+            }
+            Violation::InvalidSectionColor { section, .. } => {
+                if let Some(sec) = p.sections.iter_mut().find(|s| s.id == *section) {
+                    let palette = crate::models::SECTION_PALETTE;
+                    let color = palette[*section as usize % palette.len()].to_string();
+                    sec.color = color.clone();
+                    repairs.push(Repair::ResetSectionColor {
+                        id: *section,
+                        color,
+                    });
+                }
+            }
         }
     }
     apply_line_edits(p, edits);
@@ -953,6 +986,7 @@ fn fresh_closure_id(p: &Project) -> ClosureId {
         .chain(std::iter::once(p.counters.next_closure_id))
         .max()
         .unwrap_or(1)
+        .max(1)
 }
 
 /// Replace every station of `remap` by its new id, in one sweep.
@@ -1069,10 +1103,20 @@ fn lower_counter(p: &mut Project, counter: CounterKind, repairs: &mut Vec<Repair
             u64::from(MAX_SECTION_ID)
         }
         CounterKind::Closure => {
+            if p.counters.next_closure_id == 0 {
+                let next = fresh_closure_id(p);
+                p.counters.next_closure_id = next;
+                repairs.push(Repair::RaisedCounter { counter, to: next });
+                return;
+            }
             p.counters.next_closure_id = MAX_CLOSURE_ID;
             MAX_CLOSURE_ID
         }
-        CounterKind::Line => return,
+        CounterKind::Line => {
+            let bound = MAX_LINE_ID + 1;
+            p.counters.next_line_id = bound;
+            u64::from(bound)
+        }
     };
     repairs.push(Repair::LoweredCounter { counter, to });
 }
@@ -1100,7 +1144,17 @@ fn raise_counter(p: &mut Project, counter: CounterKind, repairs: &mut Vec<Repair
             p.counters.next_section_id = next;
             u64::from(next)
         }
-        CounterKind::Line => return,
+        CounterKind::Line => {
+            let next = p
+                .lines()
+                .iter()
+                .map(|l| l.id.saturating_add(1))
+                .chain(std::iter::once(p.counters.next_line_id))
+                .max()
+                .unwrap_or(0);
+            p.counters.next_line_id = next;
+            u64::from(next)
+        }
     };
     repairs.push(Repair::RaisedCounter { counter, to });
 }

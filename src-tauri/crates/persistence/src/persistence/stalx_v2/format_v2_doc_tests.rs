@@ -28,6 +28,7 @@ pub(super) fn example() -> (Project, Extras) {
         Some("Synthetic, nowhere".to_string()),
         at(1_763_640_000, 123_456_789),
     );
+    p.id = Some("d7f0a3b2-e630-4026-896d-55b3566f7332".to_string());
     p.modified_at = at(1_763_643_600, 0);
     let section = p.mint_section_id().unwrap();
     p.sections.push(Section {
@@ -176,13 +177,14 @@ pub(super) fn example() -> (Project, Extras) {
     let extras = Extras {
         generator: "Stalagmight 0.6.0".to_string(),
         speleodb: Some(SpeleoDbLink {
+            undo_mode_raw: None,
             endpoint: "https://speleodb.example".to_string(),
             project_id: "0f6c1d2e-3b4a-4c5d-8e9f-a0b1c2d3e4f5".to_string(),
             project_name: "Cenote Example".to_string(),
             undo_mode: Some(UndoMode::Full),
         }),
         local: super::LocalState {
-            display: [("grid".to_string(), "true".to_string())].into_iter().collect(),
+            display: std::collections::BTreeMap::new(),
             speleodb: LocalSync {
                 base_commit: Some("3a7bd3e2360a3d29eea436fcfb7e44c735d117c4".to_string()),
                 unpushed_edits: true,

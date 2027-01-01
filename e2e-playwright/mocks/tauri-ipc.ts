@@ -2336,6 +2336,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           }
           return idx;
         };
+        const projectCredits: Array<{ surveyors: number[]; explorers: number[]; date: string | null }> = [];
+        const creditKey = new Map<string, number>();
         const shotsCreditIdx = new Uint32Array(totalShots).fill(0xffffffff);
         let anyCredit = false;
         let shotCursor = 0;
@@ -2343,15 +2345,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         for (const line of jsonResult.project.lines) {
           const shot_offset = shotCursor;
           const shot_count = line.shots?.length ?? 0;
-          const lineCredits: Array<{ surveyors: number[]; explorers: number[]; date: string | null }> = [];
-          const creditKey = new Map<string, number>();
           for (const shot of line.shots ?? []) {
             if (shot.credit) {
               const key = JSON.stringify(shot.credit);
               let ci = creditKey.get(key);
               if (ci === undefined) {
-                ci = lineCredits.length;
-                lineCredits.push({
+                ci = projectCredits.length;
+                projectCredits.push({
                   surveyors: shot.credit.surveyors.map(internPerson),
                   explorers: shot.credit.explorers.map(internPerson),
                   date: shot.credit.date,
@@ -2401,7 +2401,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             shot_count,
             next_shot_id: mockShotId(line.id as number, shot_count),
             azimuth_reference: line.azimuth_reference ?? null,
-            credits: lineCredits,
             cave_section_id: line.cave_section_id ?? null,
           });
         }
@@ -2447,7 +2446,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         });
 
         const envelope = {
-          version: 9,
+          version: 10,
           loading_id: jsonResult.loadingId,
           is_remote: projectIsRemote,
           project_header: {
@@ -2480,6 +2479,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             default_azimuth_reference:
               jsonResult.project.default_azimuth_reference ?? null,
             credit_people: creditPeople,
+            credits: projectCredits,
             cave_sections: jsonResult.project.cave_sections ?? [],
             next_cave_section_id: jsonResult.project.next_cave_section_id ?? 0,
           },

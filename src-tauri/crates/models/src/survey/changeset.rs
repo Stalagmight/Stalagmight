@@ -493,17 +493,36 @@ impl ProjectChanges {
     }
 }
 
-/// The id counters on both sides, `[[station, closure, section], ...]`.
+/// The id counters on both sides, `[[station, closure, section, line], ...]`.
 /// Applied as `max(live, recorded)`: ids are never handed out twice.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub(crate) struct CounterChange(pub(crate) [u64; 3], pub(crate) [u64; 3]);
+/// Deserializes both legacy 3-element arrays (defaulting `line` to `0`) and
+/// 4-element arrays so existing persisted history entries remain readable.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct CounterChange(pub(crate) [u64; 4], pub(crate) [u64; 4]);
+
+impl<'de> Deserialize<'de> for CounterChange {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (a, b): (Vec<u64>, Vec<u64>) = Deserialize::deserialize(d)?;
+        let parse = |v: Vec<u64>| -> Result<[u64; 4], D::Error> {
+            match v.as_slice() {
+                [s, c, sec] => Ok([*s, *c, *sec, 0]),
+                [s, c, sec, l] => Ok([*s, *c, *sec, *l]),
+                _ => Err(serde::de::Error::custom(
+                    "expected 3 or 4 counter values [station, closure, section, line?]",
+                )),
+            }
+        };
+        Ok(Self(parse(a)?, parse(b)?))
+    }
+}
 
 impl CounterChange {
-    pub(crate) fn of(counters: &Counters) -> [u64; 3] {
+    pub(crate) fn of(counters: &Counters) -> [u64; 4] {
         [
             u64::from(counters.next_station_id),
             counters.next_closure_id,
             u64::from(counters.next_section_id),
+            u64::from(counters.next_line_id),
         ]
     }
 
@@ -516,8 +535,10 @@ impl CounterChange {
         };
         let station = u32::try_from(target[0]).unwrap_or(u32::MAX);
         let section = u32::try_from(target[2]).unwrap_or(u32::MAX);
+        let line = u32::try_from(target[3]).unwrap_or(u32::MAX);
         Counters {
             next_station_id: live.next_station_id.max(station),
+            next_line_id: live.next_line_id.max(line),
             next_closure_id: live.next_closure_id.max(target[1]),
             next_section_id: live.next_section_id.max(section),
         }

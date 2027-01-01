@@ -1,9 +1,6 @@
-//! The load-time upgrade of a version 2 file an earlier build of version 2
-//! wrote (plan 2026-11-23 RS 8.2): a file whose `requires` does not list
-//! [`super::ARCHIVED_STATIONS`]. Such a build showed a junction on each line
-//! by the name that line knew it by (U1 per-line aliases) and every loop
-//! closure end by its own name; this build shows one kept station on every
-//! line of a junction, and one end of a loop closure as the other.
+//! Upgrade version 2 files carrying legacy per-line aliases. A junction
+//! now shows one kept station on every line, and a loop closure can show
+//! one end as the other.
 //!
 //! The decoder reads U1 alias rows as records naming their lines (step 1:
 //! the latest alias naming a line names it, the earlier ones are history, a
@@ -81,6 +78,7 @@ pub(super) fn settles(violation: &Violation) -> bool {
             | Violation::DanglingArchivedOwner { .. }
             | Violation::ArchivedUnderHistory { .. }
             | Violation::ArchivedOwnerCycle { .. }
+            | Violation::ArchivedOwnerOutOfOrder { .. }
     )
 }
 

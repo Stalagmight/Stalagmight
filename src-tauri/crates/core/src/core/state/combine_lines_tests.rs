@@ -317,11 +317,7 @@ fn a_refused_combine_changes_nothing_and_leaves_no_undo_entry() {
     let (p, k, o) = kos();
     let opened = open(&p);
     let text = std::fs::read_to_string(&opened.path).unwrap();
-    let patched = text.replacen(
-        "\"requires\":[\"archived-stations\"]",
-        "\"requires\":[\"archived-stations\",\"x-from-the-future\"]",
-        1,
-    );
+    let patched = text.replacen("\"requires\":[]", "\"requires\":[\"x-from-the-future\"]", 1);
     std::fs::write(&opened.path, patched.as_bytes()).unwrap();
     let state = AppState::new().unwrap();
     let r = state.execute(Command::OpenProject { path: opened.path });
@@ -1095,6 +1091,10 @@ fn a_combine_keeps_the_closure_the_solve_takes_over_a_legacy_one() {
     let b0_at = xy(&p, slot(b, 0));
     let opened = open(&p);
     let state = &opened.state;
+    // The legacy strategy exists only in memory. Saving normalizes it to Batch.
+    let mut live = project(state);
+    live.closures[0].strategy = ClosureStrategy::ProportionalByLength;
+    state.set_project_for_tests(live);
 
     let candidate = state
         .combine_candidates(slot(a, 1))

@@ -223,6 +223,7 @@ fn v2_bytes(name: &str, link: Option<&SpeleoLink>) -> Vec<u8> {
     let mut extras = Extras::default();
     if let Some(link) = link {
         extras.speleodb = Some(SpeleoDbLink {
+            undo_mode_raw: None,
             endpoint: link.endpoint.clone(),
             project_id: link.project_id.clone(),
             project_name: link.project_name.clone(),

@@ -115,6 +115,8 @@ pub struct AppState {
     /// warnings, preserved members, the external-modification guard). There
     /// is no live database handle (stream AS): see `open_file`.
     pub(super) file: Arc<Mutex<super::open_file::FileState>>,
+    /// Per-project local display-settings store under app data.
+    pub(super) display_store: Arc<super::display_store::DisplayStore>,
     /// Coalesced background persistence for display-setting toggles.
     pub(super) display_persist: super::display_persist::DisplayPersistHandle,
     /// Bumped on every change of the project slot (an edit, an undo or redo,
@@ -345,8 +347,9 @@ impl AppState {
 
         let file_io_lock = Arc::new(Mutex::new(()));
         let file = Arc::new(Mutex::new(super::open_file::FileState::default()));
+        let display_store = Arc::new(super::display_store::DisplayStore::new());
         let display_persist = super::display_persist::DisplayPersistHandle::new(
-            Arc::clone(&file_io_lock),
+            Arc::clone(&display_store),
             Arc::clone(&file),
         );
 
@@ -354,6 +357,7 @@ impl AppState {
             project: Mutex::new(None),
             file_io_lock,
             file,
+            display_store,
             display_persist,
             revision: AtomicU64::new(0),
             raw_revision: AtomicU64::new(0),

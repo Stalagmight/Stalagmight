@@ -29,7 +29,7 @@ fn rich_text() -> String {
             "\"closures\":[",
             "\"ignored_warnings\":[",
             "{\"comment\":",
-            "\"credit\":{",
+            "\"credits\":[\n{",
             "\"azimuth\":{",
         ]
         .iter()
@@ -71,11 +71,7 @@ fn a_newer_major_version_is_refused_before_the_body_is_read() {
 
 #[test]
 fn an_unknown_required_feature_opens_read_only() {
-    let text = small_text(2).replacen(
-        REQUIRES,
-        "\"requires\":[\"archived-stations\",\"zz-future\"]",
-        1,
-    );
+    let text = small_text(2).replacen(REQUIRES, "\"requires\":[\"zz-future\"]", 1);
     let decoded = open(&text).unwrap();
     let reason = decoded.read_only().unwrap();
     assert_eq!(reason.unknown_features, vec!["zz-future".to_string()]);
@@ -99,14 +95,11 @@ fn an_unknown_required_feature_opens_read_only() {
     ));
     // A local-only rewrite works and keeps `requires`.
     let mut extras = decoded.extras.clone();
-    extras
-        .local
-        .display
-        .insert("grid".to_string(), "false".to_string());
+    extras.local.speleodb.unpushed_edits = true;
     let rewritten = rewrite_local(text.as_bytes(), &extras).unwrap();
     let again = open(text_of(&rewritten)).unwrap();
     assert_eq!(again.extras.requires, vec!["zz-future".to_string()]);
-    assert_eq!(again.extras.local.display["grid"], "false");
+    assert!(again.extras.local.speleodb.unpushed_edits);
 }
 
 #[test]
@@ -207,7 +200,7 @@ fn unknown_structural_content_opens_read_only() {
         ),
         (
             "credit",
-            base.replacen("\"credit\":{\"", "\"credit\":{\"zz\":1,\"", 1),
+            base.replacen("\"credits\":[\n", "\"credits\":[\n{\"zz\":1},\n", 1),
         ),
         (
             "azimuth",
@@ -258,14 +251,7 @@ fn replace_in(text: &str, from: &str, to: &str) -> String {
 }
 
 fn replace_strategy(text: &str) -> String {
-    for token in [
-        "batch",
-        "move",
-        "tie",
-        "least_squares_weighted",
-        "proportional_by_length",
-        "equal_distribution",
-    ] {
+    for token in ["batch", "move", "tie"] {
         let from = format!("\"strategy\":\"{token}\"");
         if text.contains(&from) {
             return text.replacen(&from, "\"strategy\":\"magnetic_snap\"", 1);
@@ -299,7 +285,7 @@ fn an_unknown_shot_kind_reads_fail_closed_as_reference() {
 fn unknown_header_content_is_preserved_on_resave() {
     let base = (0..50)
         .map(small_text)
-        .find(|t| t.contains("\"speleodb\":{\"endpoint\""))
+        .find(|t| t.contains("\"speleodb\":{\"endpoint\"") && t.contains("\"imports\":"))
         .unwrap();
     let text = base
         .replacen(
@@ -319,8 +305,8 @@ fn unknown_header_content_is_preserved_on_resave() {
         )
         .replacen("\"summary\":{", "\"summary\":{\"zz_m\":\"\\u0041\",", 1)
         .replacen(
-            "\n\"stations\":[",
-            "\n\"zz_top\" : { \"k\" : -0 },\n\"stations\":[",
+            "\n\"settings\":",
+            "\n\"zz_top\" : { \"k\" : -0 },\n\"settings\":",
             1,
         )
         .replacen("\n\"end\":true", "\n\"zz_tail\":1E3,\n\"end\":true", 1);
@@ -333,12 +319,10 @@ fn unknown_header_content_is_preserved_on_resave() {
     assert_eq!(preserved.validation[0].1.as_str(), "7");
     assert_eq!(preserved.speleodb[0].0, "zz_l");
     assert_eq!(preserved.summary[0].1.as_str(), "\"A\"");
-    let top: Vec<(&str, &str)> = preserved
-        .top
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    assert_eq!(top, vec![("zz_top", "{\"k\":-0}"), ("zz_tail", "1E3")]);
+    assert_eq!(preserved.top_header[0].0, "zz_top");
+    assert_eq!(preserved.top_header[0].1.as_str(), "{\"k\":-0}");
+    assert_eq!(preserved.top_body[0].0, "zz_tail");
+    assert_eq!(preserved.top_body[0].1.as_str(), "1E3");
 
     let resaved = encode(&decoded.project, &decoded.extras, Mode::Normal).unwrap();
     let resaved_text = text_of(&resaved);
@@ -347,7 +331,9 @@ fn unknown_header_content_is_preserved_on_resave() {
         "after the known keys"
     );
     assert!(resaved_text.contains(",\"zz_v\":7}"));
-    assert!(resaved_text.contains("\n\"zz_top\":{\"k\":-0},\n\"zz_tail\":1E3,\n"));
+    let pos = |key| resaved_text.find(key).unwrap();
+    assert!(pos("\"zz_top\":{\"k\":-0}") < pos("\n\"stations\":"));
+    assert!(pos("\n\"imports\":") < pos("\"zz_tail\":1E3"));
     // A fixpoint from there on.
     let again = open(resaved_text).unwrap();
     assert_eq!(
@@ -363,11 +349,11 @@ fn unknown_header_content_is_preserved_on_resave() {
 fn local_and_history_are_lenient() {
     let base = (0..50)
         .map(small_text)
-        .find(|t| t.contains("\"local\":{\"display\":{") && t.contains("\"history\":{\"undo\":["))
+        .find(|t| t.contains("\"local\":{") && t.contains("\"history\":{\"undo\":["))
         .unwrap();
     let text = base.replacen(
-        "\"local\":{\"display\":{",
-        "\"local\":{\"zz\":1,\"display\":{\"bad\":5,",
+        "\"local\":{",
+        "\"local\":{\"zz\":1,\"display\":{\"bad\":5,\"grid\":true},",
         1,
     );
     let decoded = open(&text).unwrap();
@@ -379,6 +365,10 @@ fn local_and_history_are_lenient() {
         .collect();
     assert_eq!(dropped.len(), 1, "{:?}", decoded.notes);
     assert!(!decoded.extras.local.display.contains_key("bad"));
+    assert_eq!(
+        decoded.extras.local.display.get("grid").map(String::as_str),
+        Some("true")
+    );
     assert_eq!(
         decoded.extras.local.preserved,
         vec![("zz".to_string(), super::RawJson::parse("1").unwrap())]
@@ -426,4 +416,143 @@ fn too_many_history_entries_drop_the_history_not_the_file() {
         .notes
         .iter()
         .any(|n| matches!(n, DecodeNote::HistoryDropped { .. })));
+}
+
+#[test]
+fn unknown_features_cannot_relax_top_level_format_rules() {
+    let base = small_text(2).replace(REQUIRES, r#""requires":["future"]"#);
+    let no_generator = base
+        .lines()
+        .filter(|line| !line.starts_with("\"generator\":"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for text in [
+        base.replace(
+            r#"["future"]"#,
+            &format!(r#"["future","{}"]"#, "x".repeat(257)),
+        ),
+        base.replace(r#""solver":1"#, r#""solver":9007199254740992"#),
+        no_generator.replace(r#""end":true"#, r#""generator":"late","end":true"#),
+        base.replace(r#""end":true"#, r#""end":true,"future":{}"#),
+    ] {
+        assert!(matches!(open(&text), Err(DecodeError::BadValue { .. })));
+    }
+    let max = base.replace(r#""solver":1"#, r#""solver":9007199254740991"#);
+    assert!(open(&max)
+        .unwrap()
+        .notes
+        .contains(&DecodeNote::OtherSolver {
+            found: super::MAX_INTEGER
+        }));
+}
+
+#[test]
+fn end_is_the_last_member_for_decodes_and_verbatim_rewrites() {
+    let text = small_text(2).replace(r#""end":true"#, r#""end":true,"tail":true"#);
+    assert!(matches!(open(&text), Err(DecodeError::BadValue { .. })));
+    let bytes = text.as_bytes();
+    for err in [
+        rewrite_local(bytes, &super::Extras::default()).unwrap_err(),
+        super::rename_project(bytes, "Name").unwrap_err(),
+        super::CachedV2::parse(bytes.into()).unwrap_err(),
+    ] {
+        assert!(matches!(
+            err,
+            EncodeError::Original(DecodeError::BadValue { .. })
+        ));
+    }
+}
+
+#[test]
+fn unknown_members_keep_their_side_of_the_header_across_local_edits_and_renames() {
+    use super::{
+        encode_validated_with_layout, rename_project, CachedV2, RawJson, ValidatedProject,
+    };
+    let (project, mut extras) = super::format_v2_doc_tests::example();
+    extras
+        .preserved
+        .top_header
+        .push(("zz_top".into(), RawJson::parse("1").unwrap()));
+    extras
+        .preserved
+        .top_body
+        .push(("zz_tail".into(), RawJson::parse("2").unwrap()));
+    let (bytes, _, layout) = encode_validated_with_layout(
+        ValidatedProject::validate(&project).unwrap(),
+        &extras,
+        Mode::Normal,
+    )
+    .unwrap();
+    extras.local.display.insert("grid".into(), "false".into());
+    let rewritten = rewrite_local(&bytes, &extras).unwrap();
+    let renamed = rename_project(&rewritten, "New name").unwrap();
+    let text = text_of(&renamed);
+    let keys = [
+        "local", "zz_top", "sections", "stations", "credits", "lines", "imports", "zz_tail",
+        "history", "end",
+    ];
+    let positions = keys.map(|key| text.find(&format!("\n\"{key}\":")).unwrap());
+    assert!(positions.windows(2).all(|p| p[0] < p[1]));
+    let decoded = open(text).unwrap();
+    assert_eq!(decoded.project.id, project.id);
+    assert_eq!(decoded.project.name, "New name");
+    assert_eq!(decoded.extras.preserved, extras.preserved);
+    assert_eq!(super::probe_bytes(&renamed).project.unwrap().id, project.id);
+    for cache in [
+        CachedV2::parse(bytes.clone().into()).unwrap(),
+        CachedV2::from_encoded(bytes.into(), layout),
+    ] {
+        let local = cache.with_local(&extras, false).unwrap();
+        assert_eq!(local.to_bytes(), rewritten);
+        assert_eq!(
+            local.with_renamed_project("New name").unwrap().to_bytes(),
+            renamed
+        );
+    }
+}
+
+#[test]
+fn only_sigma_scale_controls_line_weight() {
+    let (mut p, extras) = super::format_v2_doc_tests::example();
+    p.lines_mut()[0].quality = 2.5;
+    let bytes = encode(&p, &extras, Mode::Normal).unwrap();
+    let text = text_of(&bytes);
+    assert!(text.contains("\"sigma_scale\":2.5"));
+    let missing = open(&text.replace("\"sigma_scale\":2.5,", "")).unwrap();
+    assert!(missing.read_only().is_none());
+    assert_eq!(
+        missing.project.lines()[0].quality.to_bits(),
+        1.0_f64.to_bits()
+    );
+    let unknown = open(&text.replace("\"sigma_scale\":2.5", "\"quality\":2.5")).unwrap();
+    assert!(unknown.read_only().is_some());
+    assert_eq!(
+        unknown.project.lines()[0].quality.to_bits(),
+        1.0_f64.to_bits()
+    );
+}
+
+#[test]
+fn legacy_closure_strategies_encode_as_batch_and_are_unknown_on_input() {
+    use crate::models::survey::ClosureStrategy;
+    let (mut p, extras) = super::format_v2_doc_tests::example();
+    for (strategy, token) in [
+        (
+            ClosureStrategy::ProportionalByLength,
+            "proportional_by_length",
+        ),
+        (ClosureStrategy::EqualDistribution, "equal_distribution"),
+        (
+            ClosureStrategy::LeastSquaresWeighted,
+            "least_squares_weighted",
+        ),
+    ] {
+        p.closures[0].strategy = strategy;
+        let bytes = encode(&p, &extras, Mode::Normal).unwrap();
+        let text = text_of(&bytes);
+        assert!(text.contains(r#""strategy":"batch""#));
+        let unknown = open(&text.replace("\"batch\"", &format!("\"{token}\""))).unwrap();
+        assert_eq!(unknown.project.closures[0].strategy, ClosureStrategy::Batch);
+        assert!(unknown.read_only().is_some());
+    }
 }

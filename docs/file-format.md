@@ -32,8 +32,9 @@ Contents:
 - One UTF-8 JSON object, no byte order mark. It starts with
   `{"format":"stalx","version":2,` and its last member is `"end":true`.
 - One record per physical line: each station, each line header, each shot,
-  each datum, closure and history entry. A one-shot edit changes a handful
-  of lines, so the files diff and merge well in git.
+  each datum, credit, closure and history entry. SpeleoDB keeps a linear Git
+  history. A single-shot measurement edit changes a bounded handful of lines,
+  plus `project.modified` and `history` in the app.
 - The file stores observations and user decisions only. Station positions,
   closure misclosures, loop alignment and every other derived value are
   recomputed by the reader (section 9).
@@ -90,8 +91,9 @@ fixed meaning given below; positions in arrays are significant.
 **Integers** (ids, counters, counts, the marker index, the IGRF epoch) are
 written in decimal without a fraction or exponent and are at most
 `9007199254740991` (2^53 - 1), so every JSON reader holds them exactly.
-Station and Section ids are below 2^31; line ids are at most 42948; closure
-ids are below 2^53 - 1.
+Station ids (including archived ids), Section ids and line ids (`LineId`)
+are non-negative and below 2^31. Closure ids are non-negative and below
+2^53 - 1. See section 11 for Stalagmight's session limits.
 
 **Strings** are any Unicode text. Stalagmight escapes only what JSON requires:
 `"` as `\"`, `\` as `\\`, and the control characters U+0000 to U+001F (`\b`,
@@ -111,39 +113,39 @@ exact creation instant.
 **Dates** (survey credit dates) are `"YYYY-MM-DD"` strings, clamped like
 times into 0001-01-01 to 9999-12-31.
 
-**Absent versus empty.** An optional member that is unset is left out; an
-empty list is left out. A member that is present holds a value, even an empty
-string: `"comment":""` is a comment that is empty, which is not the same as no
-comment.
+**Absent versus empty.** Writers omit unset optional members and empty
+lists, except for `requires` on the first line. An empty string is a
+value. For example, `"comment":""` differs from an absent comment.
 
 ## 3. Versioning
 
 | Member | Meaning | A reader... |
 |---|---|---|
 | `version` | The major format version: `2`. | refuses a higher value (made with a newer Stalagmight) and any value below 2. |
-| `solver` | The version of the formulas that derive positions (section 9): `1`. | derives positions with its own formulas; a different value alone is informative (below). |
+| `solver` | Integer from 0 through 2^53 - 1 identifying the position formulas (section 9). Currently `1`. | derives positions with its own formulas; a different value alone is informative (below). |
 | `requires` | Names of features a reader must understand to use the file correctly. Sorted, no duplicates; each name is at most 256 bytes (longer names are refused as invalid). | that meets a name it does not know must not modify the file's survey; Stalagmight opens it read-only (unless a name exceeds 256 bytes, which is refused). |
 | `conventions` | Units and sign conventions, fixed for version 2 (below). | refuses any other value, a missing key or an extra key. |
 | `generator` | Who wrote the survey, e.g. `"Stalagmight 0.6.0"`. | may show it; nothing depends on it. |
 
-Version 2 defines one feature, `archived-stations`: the file follows the
-kept-stations rules. A junction shows one station, its own, on every line,
-and the stations merged into it are archived inside it (5.8); a loop closure
-may show one end as the other (5.12, `archived`); and the name rule of
-section 6 (rule 8) is read with those shown stations. Every file Stalagmight
-writes lists it, whatever the file holds, so its first line ends
-`"requires":["archived-stations"],`. A version 2 file whose `requires` does
-not list it was written by an earlier build of version 2, which showed each
-line of a junction by the name that line knew it by (`aliases`, 5.8) and both
-ends of every closure by their own names: Stalagmight upgrades such a file as
-it opens it (section 12). A later writer adds a feature name whenever it stores
-something an older reader would misread (a new meaning, a member that
-references ids, or a relaxed rule of section 6), and bumps `version` only for
-changes no older reader could open at all. A reader that meets an unknown
-feature reads the rest as far as it can: when the survey it reads then breaks
-a rule of section 6, the feature may be what relaxes the rule, so the file is
-reported as made with a newer Stalagmight, never as damaged (Stalagmight
-refuses it with its "saved by a newer version" message and no repair offer).
+Kept stations are part of **base version 2**. A junction shows the kept
+station on every line (`archived`, 5.8), a closure can show one end as the
+other (`closures[].archived`, 5.12), and the native-slot naming rule applies
+(section 6, rule 8). `requires` defaults to `[]`. Stalagmight writes
+`"requires":[]` and accepts `"archived-stations"` as a legacy compatibility
+token. It enables no additional rules and is removed on decode. Only
+legacy station `aliases` can trigger the earlier-v2 upgrade (section 12).
+
+A writer adds a feature name for a new meaning, an id reference or a relaxed
+survey rule that an older reader would misinterpret. It bumps `version` for
+changes that older readers cannot open at all. A reader encountering an
+unknown feature may display a survey it can interpret, but must leave it
+read-only. If the survey breaks a model invariant the feature could relax,
+Stalagmight refuses it as `NewerFeatures` without offering repair.
+
+Unknown features never relax top-level framing. An oversized `solver`,
+a feature name over 256 UTF-8 bytes, a known header member after the
+body begins or any member after `"end":true` is invalid even with an
+unknown feature. These errors never become `NewerFeatures`.
 
 **The solver rule.** Positions, depths, closure figures and the other derived
 values are not stored (section 9), so `solver` is the only trace of the
@@ -188,33 +190,33 @@ reader treats keys it does not know inside the member (section 7).
 | `conventions` | yes | refused | The fixed conventions object. |
 | `generator` | no | - | The writing program. |
 | `summary` | no | 2 | A cache for project lists (5.1). Never authoritative. |
-| `project` | yes | 2 | Name, location, creation and modification times (5.2). |
+| `project` | yes | 2 | Copy id, name, location, creation and modification times (5.2). |
 | `settings` | no | 2 | Validation thresholds, surface elevation, default azimuth reference (5.3). |
 | `counters` | no | 1 | Id allocators (5.4). |
 | `speleodb` | no | 2 | The SpeleoDB link identity (5.5). |
-| `local` | no | 3 | Per-machine state (5.6). |
+| `local` | no | 3 | Per-machine sync state (5.6). New files omit `local.display`. |
+| (unknown header members) | - | 2 | Seen before the first body member. Written after `local` in encounter order. |
 | `sections` | no | 1 | Cave Sections, one per line (5.7). |
 | `stations` | no | 1 | Stations, one per line, ascending id (5.8). |
+| `credits` | no | 1 | Dictionary of shot credits in first-appearance order (5.9). |
 | `lines` | no | 1 | Line headers, each followed by its shot rows (5.9). |
 | `datums` | no | 1 | Zero datums (GPS ties), list order significant (5.10). |
 | `placements` | no | 1 | Anchors of pieces without a datum (5.11). |
 | `closures` | no | 1 | Loop closures (5.12). |
 | `ignored_warnings` | no | 1 | Validation warnings the user dismissed (5.13). |
 | `imports` | no | 1 | Hashes of imported files and lines (5.14). |
-| (unknown) | - | 2 | Members a newer writer added; kept in file order. |
+| (unknown body members) | - | 2 | Seen after the body begins. Written after `imports` in encounter order. |
 | `history` | no | 3 | Undo and redo history (5.15). |
 | `end` | yes | - | Always `true`. Last member. |
 
-All known header members (`format` through `local`) **must appear before**
-the first survey body member (`sections` onwards); `format` and `version`
-must be first and second. Within the header (after `format` and `version`),
-and within the survey body, a reader does not depend on member order. Because
-no known header member may follow the body, any reader (Stalagmight, SpeleoDB,
-project listings, link checks) can read the header from the file prefix and
-stop at the first survey member without scanning the survey body; a file that
-places a known header member after the body is refused. A file without
-`"end":true` is incomplete and refused, which, with the closing brace, makes
-a truncated file impossible to mistake for a project.
+`format` and `version` must come first and second. All known header
+members through `local` must precede the first known body member (any of
+`sections` through `imports`, `history` or `end`). This lets a project
+listing or link check stop reading at the first body member. Unknown
+top-level members do not start the body. Readers accept other orderings
+within each part, subject to the prefix and one final check. **`"end":true`
+must be the last top-level member.** A missing or false `end` or any member
+after it, including an unknown one, is an error.
 
 ## 5. Member reference
 
@@ -244,10 +246,15 @@ new one on the next save.
 
 | Key | Type | Meaning |
 |---|---|---|
+| `id` | string, opt | Identifies this project copy. Stalagmight generates a canonical hyphenated UUID. |
 | `name` | string | Project name. |
 | `location` | string, opt | Free-text location. |
-| `created` | time | Creation instant (identifies the project's dive plans). |
+| `created` | time | Exact creation instant used to match `.plnx` dive plans. |
 | `modified` | time | Last edit. A save without an edit does not change it. |
+
+Creation and Save a Copy each mint a fresh UUIDv4. Migrating a legacy
+SQLite project derives a deterministic UUIDv5 from its creation time and
+name. A v2 file can omit `id`. Readers should preserve an existing id.
 
 ### 5.3 `settings`
 
@@ -277,11 +284,13 @@ above every id of its kind ever issued, deleted and archived ones included.
 | Key | Type | Meaning |
 |---|---|---|
 | `station` | integer | Next station id. |
-| `closure` | integer | Next loop closure id (starts at 1). |
+| `line` | integer | Monotonic next line id, including after deletion or undo. |
+| `closure` | integer | Next loop closure id, at least 1. |
 | `section` | integer | Next Section id. |
 
-There is no line counter: the next line id is one above the highest line id
-in the file. A counter left out reads as one above the highest id of its kind.
+Stalagmight writes all four counters. On decode, a missing counter defaults
+to the maximum id of its kind plus one (including archived station ids), or
+to 0 for an empty set, except that `closure` starts at 1.
 
 ### 5.5 `speleodb`
 
@@ -292,18 +301,30 @@ Present when the project is a SpeleoDB-managed copy. It rides every upload.
 | `endpoint` | string | The SpeleoDB server. |
 | `project` | string | The SpeleoDB project id. |
 | `name` | string | The SpeleoDB project name when it was linked. |
-| `undo_mode` | `"full"` or `"disabled"`, opt | Whether the undo history rides uploads. Any other value reads as `"disabled"`. |
+| `undo_mode` | `"full"` or `"disabled"`, opt | Whether undo history can accompany an upload. |
+
+Matching is exact and case-sensitive. Only `"full"` enables history uploads.
+An unknown string acts as `"disabled"` and never uploads history. Saves
+and local-only rewrites preserve the string token verbatim, including case
+and spaces. A non-string also fails closed. Stalagmight refuses the malformed
+link on decode, so no history can be uploaded. An absent key lets the app
+supply its default (section 12).
 
 ### 5.6 `local`
 
-Per-machine state. Never in an upload, never in a detached copy, and lenient:
-a reader drops a value of a known key it cannot read, and keeps a key it does
-not know (another build's per-machine or sync state, at `local` or inside
-`local.speleodb`) verbatim, written back after the known keys.
+Per-machine sync state. Uploads and detached copies (`Mode::DetachedCopy`)
+omit the entire `local` member. On a normal save, Stalagmight omits it when
+empty. Readers drop unreadable known values and preserve unknown keys of
+`local` and `local.speleodb` after the known keys.
+
+Display settings live in `<data_local_dir>/display-settings/<key>.json` on
+each machine. Stalagmight looks up `project.id` first, then the canonical
+file path. Only if neither yields preferences does it use legacy
+`local.display` as a one-time seed, accepting strings and booleans and
+ignoring malformed settings. The writer never emits `local.display`.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `display` | object of booleans and strings, opt | View settings by key: a toggle is a boolean (`"showGrid":true`), any other setting its stored text (`"gridSpacing":"10"`, `"geometryMode":"measured"`). A reader reads `"true"` and `"false"` strings, which earlier version 2 writers wrote, as the booleans. |
 | `speleodb` | object, opt | Sync state: `base` (string, the server revision this copy is based on), `base_survey` (string, `sha256:` and 64 hex digits: the digest of that revision's survey, [section 12](#12-how-stalagmight-saves)), `base_survey_edit` (time: the `last_edit` the digest's writer vouched for), `unpushed` (`true` when there are edits not yet uploaded), `last_edit` and `last_verify` (times), `unwound_from` (string, the revision an Unwind started from), `inherited_through` (time: undo entries at or before it came with a downloaded revision). Every key optional. |
 
 ### 5.7 `sections`
@@ -315,7 +336,7 @@ physical line, in panel order.
 |---|---|---|
 | `id` | integer | Section id. |
 | `name` | string | Unique within the project. |
-| `color` | string | `#rgb` or `#rrggbb`. |
+| `color` | string | Validated as `#rgb` or `#rrggbb` with ASCII hex digits, either case. |
 
 ### 5.8 `stations`
 
@@ -331,15 +352,13 @@ One row per station, in ascending id order:
 | 1 | string | Station name. |
 | 2 | object, opt | Extras, written only when one is set. |
 
-Extras keys: `comment` (string), `archived` (the stations archived in this
-one, below), `external` (string: the identity an importer gave the station,
-e.g. a Compass or Walls station name or an Ariane station ID; an attribute
-only).
+Extras in canonical order are `comment` (string), `external` (string, an
+importer identity such as a Compass or Walls station name or an Ariane
+station ID) and `archived` (array, below). `external` is an attribute only.
 
-**Archived stations** (feature `archived-stations`). When two stations are
-merged into a junction the user keeps one of them; the other is archived in
-the kept one, with its own identity, instead of being deleted. Each entry of
-`archived` is an object:
+**Archived stations.** When two stations merge into a junction, the user
+keeps one of them. The other retains its identity in the kept station's
+`archived` array. Each entry is an object.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -362,9 +381,9 @@ that none of its archived stations names is a **native line** of the station;
 a station always has one (rule 11).
 
 The `into` links make the archived stations of a station a forest under the
-station's own identity, in list order (oldest first; an entry comes before
-the one it was archived under). An entry and the entries under it are one
-former junction: detaching any line one of them names brings back the entry
+station's own identity. The list is oldest first. Each `into` owner must
+appear **after** the entry that references it. An entry and its descendants
+form one former junction. Detaching any of their lines brings back the entry
 at the top (the one without `into`), on every line its entries name, with the
 entries under it still archived in it (their `into` left out where it named
 the top). Example: X, a junction of its own line and of line 5 (where R was
@@ -377,28 +396,34 @@ archived in it), merged into Y, which is kept:
 Detaching line 3 or line 5 from station 12 gives back station 4 (`X1`) on both
 lines, with `{"id":8,"name":"R0","lines":[5]}` archived in it.
 
-**Earlier form.** A version 2 file written before the `archived-stations`
-feature holds `aliases` instead of `archived`: each `[id]`, `[id, "name"]` or
-`[id, "name", line]` / `[id, null, line]`, oldest first. The line showed the
-station by that alias's name (the latest alias naming a line wins; a `null`
-name is the station's own), and the station's one comment was shown on every
-line. Stalagmight reads such a file through its load-time upgrade (section
-12) and never writes `aliases`; a reader that knows the feature may treat
-`aliases` as unknown content.
+### 5.9 `credits` and `lines`
 
-### 5.9 `lines`
+`credits` is an optional dictionary stored as an array of credit objects,
+one per physical line. Walk lines in display order and shots in chain
+order. Assign each distinct non-null credit a zero-based integer index at
+its first appearance, before choosing line defaults. Equal credits share
+an index across lines. Omit the dictionary if no shot has a credit.
 
-A flat array in which each **line header** (an object) is followed by that
-line's **shot rows** (arrays), then the next header:
+Canonical writers use these indices for `credit` in line headers and shot
+extras. Readers also accept inline credit objects. An index must be an
+integer in `[0, len(credits))`, even if the dictionary comes later in the
+file. Only an explicit `null` on a shot cancels an inherited credit.
+
+`lines` is a flat array. Each **line header** (an object) is followed by that
+line's **shot rows** (arrays), then the next header. In this example both
+lines share one credit.
 
 ```json
+{"credits":[
+{"surveyors":[{"name":"A. Diver"}],"date":"2026-03-14"}
+],
 "lines":[
-{"id":0,"name":"Main","color":"#ff6b6b","direction":"in","quality":1.0,"start":0},
+{"id":0,"name":"Main","color":"#ff6b6b","direction":"in","sigma_scale":1.0,"credit":0,"start":0},
 ["5f0c2a1e-0000-4000-8000-000000000001",1,12.5,90.0,90.0,3.0,4.5],
 ["5f0c2a1e-0000-4000-8000-000000000002",2,8.25,92.5,92.5,4.5,6.0],
-{"id":1,"name":"Side","color":"#95e1d3","direction":"out","quality":1.0,"start":2},
+{"id":1,"name":"Side","color":"#95e1d3","direction":"out","sigma_scale":1.0,"credit":0,"start":2},
 ["5f0c2a1e-0000-4000-8000-000000000004",4,6.0,0.0,0.0,6.0,7.0]
-],
+]}
 ```
 
 Lines are in display order (list order is significant). A row before the
@@ -412,14 +437,19 @@ first header is an error.
 | `name` | string, opt | Display name. |
 | `color` | string | Display colour. |
 | `direction` | `"in"` or `"out"` | Surveyed going into the cave or coming out. Read as `"in"` when absent. |
-| `quality` | float | Weight of the line's shots in a least-squares adjustment (1.0 normal). Read as 1.0 when absent. |
+| `sigma_scale` | float | Positive multiplier for measurement standard deviations. Defaults to `1.0`. |
 | `section` | integer, opt | The Section the line belongs to. |
 | `azimuth` | azimuth reference, opt | Overrides `settings.azimuth` for this line. |
 | `surveyor` | string, opt | Legacy free-text surveyor (older files; a fallback for lines without shot credits). |
 | `date` | date, opt | Legacy survey date, likewise. |
-| `credit` | credit, opt | The credit of every shot of the line whose row does not say otherwise. |
+| `credit` | index or credit object, opt | The credit of every shot of the line whose row does not say otherwise. |
 | `start` | integer | Station id of station 0 of the chain. |
 | `hand` | array, opt | Legacy hand moves: `[[station, dx, dy, dz], ...]`, ascending station id, metres added to that station's position on this line only. Only converted old files have them. |
+
+Least-squares adjustment multiplies the base length and azimuth sigmas
+by `sigma_scale`. Weight varies inversely with variance, so `2.0` doubles
+standard deviation and gives 1/4 weight, while `0.5` halves it and gives
+4x weight. Zero and negative scales are invalid.
 
 **Shot row:** a shot is an edge from the previous station of the chain (the
 line's `start` for the first row) to `to`.
@@ -445,7 +475,7 @@ Row extras keys:
 | `temperature` | float, opt | Water temperature (degC). |
 | `marker` | integer, opt | Marker index from the dive computer. |
 | `comment` | string, opt | Shot comment. |
-| `credit` | credit or `null`, opt | This shot's credit when it differs from the header's; `null` means the shot has none. |
+| `credit` | index, credit object or `null`, opt | This shot's credit when it differs from the header's; `null` means the shot has none. |
 
 **Credit inheritance:** a shot's credit is its row's `credit` when the key is
 present (`null` meaning none), else the line header's `credit`, else none.
@@ -466,8 +496,8 @@ piece; later datums of a piece are GPS fixes (checks).
 |---|---|---|
 | `station` | integer | The station. A station may hold several datums. |
 | `via` | integer, opt | The line the datum was set on (it passes through `station`): kept so a later detach gives the datum back to that line. |
-| `lat`, `lon` | float | WGS84 position (degrees). |
-| `depth` | float | Depth of the station below the surface at that point (m). Read as 0.0 when absent. |
+| `lat`, `lon` | float | WGS84 degrees, `lat` in `[-90, 90]` and `lon` in `[-180, 180]`. |
+| `depth` | float | Depth reference metadata in metres, absolute value at most 11,000.0. Defaults to `0.0`. It contributes neither ellipsoid height nor station depth (section 9). |
 | `accuracy` | float, opt | GPS accuracy (m); absent is a hard pin. |
 | `entrance` | boolean, opt | Overrides whether this datum is shown as an entrance. |
 | `correction` | `[dx, dy]`, opt | For the datum that places its piece: the horizontal offset (m, local east / north) between where the piece sits and where its GPS says. Kept so that nothing moves when the frame changes. Absent is zero. |
@@ -489,10 +519,15 @@ Loop closures between two stations, in list order (significant).
 | Key | Type | Meaning |
 |---|---|---|
 | `id` | integer | Closure id, unique, never reused. |
-| `a`, `b` | integer | The two stations (different). |
-| `a_via`, `b_via` | integer, opt | The line each end was set on (it passes through that end). |
-| `strategy` | string | Read as `"batch"` when absent. `"batch"`: a soft loop closure, adjusted only by the least-squares view. `"move"`: a snap; rigid while its ends are less than 1 cm apart. `"tie"`: a rigid tie (converted old files only). `"least_squares_weighted"`, `"proportional_by_length"`, `"equal_distribution"`: legacy names, read like `"batch"`. |
-| `archived` | `"a"` or `"b"`, opt | The end the closure archives (feature `archived-stations`): left out when it archives neither. |
+| `a` | integer | First station. |
+| `a_via` | integer, opt | Line through `a` on which that end was set. |
+| `b` | integer | Second station, different from `a`. |
+| `b_via` | integer, opt | Line through `b` on which that end was set. |
+| `strategy` | string | `"batch"` (default) is a soft closure adjusted in the least-squares view. `"move"` is a snap, rigid when aligned (section 9). `"tie"` is a rigid tie from a conversion. |
+| `archived` | `"a"` or `"b"`, opt | The end the closure archives. Left out when it archives neither. |
+
+Any other strategy string is an unknown Tier 1 value. Stalagmight opens
+the file read-only and displays that closure as `"batch"`.
 
 Closure metrics (misclosure, error percentage, path length) are not stored;
 they are derived.
@@ -529,9 +564,21 @@ local file keeps.
 
 ### 5.14 `imports`
 
-`{"files": [...], "lines": [...]}`: hashes of imported files and lines, used to
-warn before importing the same data twice. Each list is optional; order is
-kept.
+The two optional arrays hold hashes used to warn about repeat imports.
+Write `files` first, then `lines`, each lexicographically sorted and
+deduplicated, one string per physical line. Omit empty arrays. Stalagmight
+deduplicates when tracking imports. The codec sorts each array but retains
+duplicates already present in input.
+
+```json
+{"files":[
+"h1",
+"h2"
+],"lines":[
+"l1",
+"l2"
+]}
+```
 
 ### 5.15 `history`
 
@@ -551,23 +598,21 @@ Always `true`, always last.
 
 ## 6. What makes a survey valid
 
-Stalagmight refuses to open a file whose survey breaks these rules (and offers
-a repair that keeps the damaged file as a backup copy, section 12), and never
-writes one. A file that also requires a feature Stalagmight does not know is
-refused as made with a newer version instead, without the repair (section 3).
-The rules:
+Stalagmight checks the model on open and before writing a survey. A failed
+invariant normally leads to a refusal with a repair offer (section 12).
+If an unknown required feature could relax the invariant, Stalagmight
+reports a newer version and offers no repair (section 3).
 
 1. Ids are unique: station ids, line ids, shot uuids (project-wide), closure
    ids, Section ids. Archived station ids are not live station ids and appear
-   once. Station ids, archived ones included, and Section ids are below 2^31;
-   line ids are at most 42948; closure ids are below 2^53 - 1; a line holds at most
-   99,999 shots (Stalagmight numbers a line's shots in its session by
-   `line id * 100000 + index`).
+   once. Station ids (live and archived), Section ids and line ids are in
+   `[0, 2^31)`. Closure ids are in `[0, 2^53 - 1)`. Stalagmight also checks
+   its own session limits (section 11).
 2. Every reference resolves: a line's `start`, a shot's `to`, every datum,
    placement and closure station, every `via` line and every line an
    archived station names (which must pass through that station, named by
    at most one archived station of it), every hand-move station (on that
-   line), every line's `section`.
+   line), every line's `section` and every `credit` index.
 3. A line never passes the same station twice.
 4. Every station is on at least one line (a line with no shots holds just its
    `start`).
@@ -590,53 +635,56 @@ The rules:
    archived, and keeps its own 12 further on. Archived stations and the own
    names of closure-archived ends do not count either. Section names are
    unique in the project (compared exactly).
-9. Counters are above every id in use; the station and Section counters
-   are at most 2^31 and the closure counter at most 2^53 - 1 (at the bound
-   the ids are used up, and Stalagmight refuses an edit that needs another).
+9. Each counter exceeds every id of its kind in use, including archived
+   station ids. `counters.station`, `counters.line` and `counters.section`
+   are at most 2^31. `counters.closure` is in `[1, 2^53 - 1]`. A counter at
+   its upper bound means no more ids are available (see also section 11).
 10. Every number is finite, and the distances and stored coordinates are
     within bounds that keep every derived position finite: a shot's length,
     `depth_in`, `depth_out`, `left`, `right`, `up` and `down` at most
     1,000,000 m in magnitude, and a placement's `x` and `y`, a datum's
     `correction` and a hand move at most 100,000,000 m. Angles, temperatures
-    and thresholds are only required to be finite.
+    and thresholds need only be finite. Every `sigma_scale` must be greater
+    than `0.0`. WGS84 latitude is in `[-90, 90]` and longitude in
+    `[-180, 180]`, with `abs(depth) <= 11000.0` m for a datum. Section
+    `color` must match `#rgb` or `#rrggbb`. Use a canonical hyphenated UUID
+    for `project.id` when present. Stalagmight accepts any id string of
+    1 to 128 characters and preserves it without checking UUID syntax.
 11. A station on a line has at least one native line (5.8): its archived
     stations never name every line through it.
 12. A station is the archived end of at most one closure, and following
     "archived end -> kept end" from a station never comes back to it.
-13. An archived station's `into` names another archived station of the same
-    station that has `lines`, and following `into` from an archived station
-    never comes back to it (5.8).
-
-A file without the `archived-stations` feature is checked after its upgrade
-(section 12): its own rule 8 was per line name, and the upgrade settles what
-rules 8, 11, 12 and 13 need.
+13. An archived station's `into` must name an owner **later** in the same
+    `archived` array (oldest first). That owner must have at least one
+    line. This ordering rules out cycles (5.8).
 
 ## 7. Unknown content
 
 A newer Stalagmight may write keys this specification does not list. What a
 reader does depends on where they are:
 
-1. **Survey records** (stations, line headers, shot rows, datums,
-   placements, closures, Sections, credits, people, azimuth references,
-   counters, ignored warnings, imports) and unknown values of enumerated
-   fields (`kind`, `direction`, `strategy`, `north`, `source`): the file
-   opens, read-only. A reader may display the survey but must not rewrite
-   it. Unknown enumerated values read as a safe fallback for display: an
-   unknown `kind` as `"reference"` (never a swimmable leg), `strategy` as
-   `"batch"`, `direction` as `"in"`, `north` as `"magnetic"`, `source` as
-   `"unknown"`.
+1. **Survey records** include stations, archived stations, line headers,
+   shots, datums, placements, closures, Sections, dictionary and inline
+   credits, people, azimuth references, counters, ignored warnings and
+   imports. Unknown keys or enum values here make the file read-only.
+   For display, use `"reference"` for an unknown `kind` (never a swimmable
+   leg), `"batch"` for `strategy`, `"in"` for `direction`, `"magnetic"` for
+   `north` and `"unknown"` for `source`. An unknown closure `archived` value
+   hides neither end.
 2. **Header objects** (`project`, `settings`, `settings.validation`,
-   `speleodb`, `summary`) and unknown top-level members: kept verbatim and
-   written back after the known keys, in their original order.
-3. **`local` and `history`**: a value of a known `local` key that cannot
-   be read is dropped; an unknown key of `local` or `local.speleodb` is kept
-   verbatim and written back after the known keys, by a save and by a
-   local-only rewrite, so a newer build's per-machine and sync state survives
-   an older build's display toggle (a detached copy and an upload carry no
-   per-machine state, so neither has them). A `history` this build cannot
-   read is not loaded (the project opens with nothing to undo) but stays in
-   the file until a save of an edit writes the new history: a local-only
-   rewrite copies it byte for byte. The project always opens.
+   `speleodb`, `summary`) preserve unknown keys after their known keys.
+   Unknown top-level members stay on the side of the header boundary where
+   they were read. `top_header` collects those before the first known body
+   member and writes them after `local`. `top_body` collects the rest and
+   writes them after `imports`, before `history`. Each group retains its
+   encounter order. See section 8 for whitespace handling.
+3. **`local` and `history`** are lenient. Readers drop unreadable known
+   `local` values. Normal saves and local-only rewrites preserve unknown
+   keys of `local` and `local.speleodb` after the known keys. Legacy
+   `local.display` is a migration input only. Detached copies and uploads
+   omit `local` entirely. Unreadable history leaves the user with nothing
+   to undo. A local-only rewrite copies that history byte for byte until
+   a survey save replaces it.
 
 Arrays have a fixed number of positions; a row with extra positions is an
 error, not unknown content. New fields go in the objects.
@@ -651,27 +699,32 @@ Stalagmight writes every file in one canonical form, so the same survey
 always gives the same bytes and an edit changes few lines:
 
 - The members and keys in the order of the tables above; unset optional
-  members and empty lists left out.
+  members and empty lists left out, except for `requires`.
 - No whitespace except newlines: after the first line (which holds
   `format`, `version`, `solver` and `requires`), after each top-level member,
   and around the records of each record list and history list (after the
   opening bracket, between records, before the closing bracket). The file
   ends with `"end":true}` and a newline.
-- Stations in ascending id order (a new station is appended at the end);
-  every other list in its stored order.
-- Numbers, strings and times as in section 2; display settings sorted by key;
-  `requires` sorted.
-- A line header's `credit` is the credit most of its shots carry (no credit
-  counts as a value); ties go to the one that comes first.
+- Stations in ascending id order, hand moves by station id and ignored
+  warnings by shot and code. Sort and deduplicate `requires` and each
+  `imports` array. Put each hash on its own line (5.14).
+- Write `credits` in first-appearance order (5.9). The most frequent
+  credit on a line becomes its header default, counting absence as a value
+  and breaking ties by first occurrence. Omit the header key if absence
+  wins. Write only differing credits on shot rows. Other lists keep their
+  stored order.
+- Numbers, strings and times follow section 2. Display settings stay in app
+  data. Detached copies and uploads omit `local`.
 - Preserved unknown content and history entries are kept with their key
   order and number spellings, without whitespace.
 
-Diff sizes measured on a synthetic 5,000-shot survey, counted as lines
-removed plus lines added: a save without an edit 0; a shot's azimuth 2 (its
-row); a shot's length 4 (the row and the summary); a station rename 2;
-appending or inserting a shot 8 (the row, its new station, the station
-counter, the summary); adding a closure 5; moving a placement 2; renaming the
-project 4. An edit in the app also updates `project.modified` (2 more).
+SpeleoDB keeps a linear Git history. On a synthetic 5,000-shot survey the
+encoder test counts removed plus added lines. An unchanged save changes 0,
+an azimuth edit 2 (one row replaced), a length edit 4 (row and summary),
+a station rename 2, appending or inserting a shot 8, adding a closure 5,
+moving a placement 2 and renaming the project 4. In the app, an edit also
+updates `project.modified` and `history`. Changing credit assignments can
+renumber dictionary entries and affect other rows.
 
 A reader may accept any equivalent spelling; on its next save Stalagmight
 writes the canonical form.
@@ -689,17 +742,30 @@ guide](survey-model.md) for the details and the least-squares view).
      `h = sqrt(length^2 - dz^2)`, or 0 when that is not positive.
    - Circular mean of the two azimuths:
      `d = norm(az_out - az_in + 540) - 180`, `a = norm(az_in + d / 2)`, where
-     `norm(x)` is `x` modulo 360 into `[0, 360)`.
+     `norm(x)` takes the Euclidean remainder `wrapped` of `x` modulo
+     `360.0`. Return `0.0` if rounding gives `wrapped >= 360.0`, otherwise
+     `wrapped + 0.0` to turn `-0.0` into `+0.0`. This applies to computed
+     bearings only.
    - The line's reference (its own, else `settings.azimuth`, else none):
      when its `correction` is non-zero, `a = norm(a + correction)`.
    - Vector `(east, north) = (h * sin(a), h * cos(a))`, `a` in radians.
 3. **Pieces.** Stations joined by shots form pieces (a junction is one
    station, so its lines are one piece). Closures do not join pieces.
-4. **Frame.** The first datum (list order) whose station is on a line. The
-   local position of a GPS point is its east / north offset from the frame's
-   GPS on the tangent plane: both points converted to WGS84 Earth-centred
-   coordinates at height 0, subtracted, and rotated into east / north / up at
-   the frame (up dropped).
+4. **Frame.** Use the first datum in list order whose station is on a line.
+   `gps_to_local` converts the frame origin and target to WGS84 Earth-centred,
+   Earth-fixed (ECEF) coordinates at ellipsoid height `0.0` m. Neither
+   `datum.depth` nor `settings.surface_elevation` supplies that height.
+   Subtract the origin and project the difference onto the frame's unit east
+   and north vectors `E` and `N`, dropping the up component.
+   For the inverse, `local_to_gps` traces a ray from the tangent-plane point
+   `q = origin + east*E + north*N` toward the ellipsoid along the up axis
+   `U` (negative up offsets point inward). Substitute
+   `(x, y, z) = q + t*U` into `(x^2 + y^2)/a^2 + z^2/b^2 = 1`, with
+   `a = 6378137.0` m, `e^2 = 0.00669437999014` and `b^2 = a^2*(1 - e^2)`.
+   A negative or non-finite discriminant gives no result. Choose the root
+   with the smallest absolute `t` (near side). On the surface the closed
+   form is `lat = atan2(z, hypot(x, y)*(1 - e^2))` and `lon = atan2(y, x)`,
+   converted to degrees.
 5. **Anchor of a piece.** Its first datum in list order puts that datum's
    station at `local(gps) + correction` (the frame's own station at
    `(0, 0) + correction`). A piece without a datum puts its placement's
@@ -717,131 +783,303 @@ guide](survey-model.md) for the details and the least-squares view).
    tied to it by a `"tie"` closure or an aligned `"move"` closure
    (transitively). A `"move"` closure is aligned when its ends are less than
    1 cm apart horizontally and it does not join two pieces that each hold a
-   datum.
+   datum. Sum in `(line id, station index)` order, incoming reading first
+   at each slot, starting from `-0.0`. With no readings in the group (for
+   example, an isolated zero-shot station), depth is `0.0`. `datum.depth`
+   never enters this calculation. For a slot, add `hand[2]` (`dz` in the
+   station's `[dx, dy, dz]` hand move) to the mean on that line only.
 
 ## 10. Reading a file in Python
 
-A minimal reader, standard library only. It refuses what a reader must refuse
-(section 3: another major version, other conventions), tells the caller when
-the file requires features it does not know (then the caller must not modify
-the survey), reads an unknown shot `kind` as `"reference"`, never as a
-swimmable leg (section 7), and gives the station each slot shows (5.12). It
-ignores the `aliases` of an earlier version 2 file (a file without
-`archived-stations`), which then shows each junction by its own name on every
-line.
+This standard-library reader returns the parsed document, stations by id,
+lines with resolved credits, a `shown(station_id)` lookup and a list of
+read-only reasons. Unknown features, Tier 1 keys or enum values mean
+**display only, do not rewrite**. The example treats legacy `aliases` as
+unknown content and leaves migration to Stalagmight. It checks framing and
+the rows it uses. It does not implement full graph validation (section 6),
+resource limits (section 11) or a writer.
 
 ```python
 import json
 import math
+import re
 
 CONVENTIONS = {
     "length": "m", "angles": "deg", "azimuth": "cw-from-north",
     "inclination": "+down", "depth": "+down", "local": "enu-m",
     "gps": "wgs84-deg", "temperature": "degC",
 }
-KNOWN_FEATURES = {"archived-stations"}
-KINDS = {"normal", "jump", "reference"}
+KNOWN_FEATURES = {"archived-stations"}  # Compatibility only. Base v2 needs none.
+HEADER = set("format version solver requires conventions generator summary "
+             "project settings counters speleodb local".split())
+BODY = set("sections stations credits lines datums placements closures "
+           "ignored_warnings imports history end".split())
+
+def unique_object(pairs):
+    obj = dict(pairs)  # Insertion order preserves the top-level framing.
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate key")
+    return obj
+
+def number(value):
+    if type(value) not in (int, float):
+        raise ValueError("expected a number")
+    try:
+        result = float(value)
+    except OverflowError as error:
+        raise ValueError("number out of range") from error
+    if not math.isfinite(result):
+        raise ValueError("expected a finite number")
+    return result
+
+def integer(value):
+    if type(value) is not int:
+        raise ValueError("expected an integer")
+    return value
 
 def read_stalx(path):
     with open(path, "rb") as f:
         raw = f.read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raise ValueError("UTF-8 BOM")
     if raw.startswith(b"SQLite format 3\x00"):
-        raise ValueError("a legacy (SQLite) .stalx file")
-    def no_constants(name):
-        raise ValueError(f"{name} is not allowed in a .stalx file")
-    def finite(text):
-        value = float(text)
-        if math.isinf(value):
-            raise ValueError(f"{text} is out of range")
-        return value
-    def no_duplicates(pairs):
-        keys = [k for k, _ in pairs]
-        if len(keys) != len(set(keys)):
-            raise ValueError("duplicate key")
-        return dict(pairs)
-    doc = json.loads(raw.decode("utf-8"), parse_constant=no_constants,
-                     parse_float=finite, object_pairs_hook=no_duplicates)
-    version = doc.get("version")
-    if doc.get("format") != "stalx" or type(version) is not int:
-        raise ValueError("not a .stalx file")
-    if version > 2:
-        raise ValueError("made with a newer Stalagmight")
-    if version < 2:
-        raise ValueError("not a version 2 file")
-    if doc.get("end") is not True:
-        raise ValueError("incomplete file")
+        raise ValueError("legacy SQLite file")
+    if not re.match(rb'\s*\{\s*"format"\s*:\s*"stalx"\s*,\s*"version"\s*:', raw):
+        raise ValueError("invalid stalx prefix")
+    doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
+                     parse_int=lambda s: -0.0 if s == "-0" else int(s),
+                     parse_float=lambda s: number(float(s)), parse_constant=number)
+    keys = list(doc)
+    if keys[:2] != ["format", "version"] or doc["format"] != "stalx":
+        raise ValueError("expected format then version")
+    version = doc["version"]
+    if type(version) is not int or version != 2:
+        raise ValueError("expected version 2")
+    if keys[-1] != "end" or doc["end"] is not True:
+        raise ValueError("end must be true and last")
+    in_body = False
+    for key in keys:
+        if key in BODY:
+            in_body = True
+        elif in_body and key in HEADER:
+            raise ValueError(f"late header member {key}")
+    solver = doc.get("solver")
+    if type(solver) is not int or not 0 <= solver <= (1 << 53) - 1:
+        raise ValueError("invalid solver")
     if doc.get("conventions") != CONVENTIONS:
-        raise ValueError("other units or sign conventions than version 2's")
-    # Not empty: made with a newer Stalagmight; read it, never rewrite it.
-    unknown_features = [f for f in doc.get("requires", [])
-                        if f not in KNOWN_FEATURES]
+        raise ValueError("invalid conventions")
+    if not isinstance(doc.get("project"), dict):
+        raise ValueError("missing or invalid project")
+    link = doc.get("speleodb", {})
+    if not isinstance(link, dict) or not isinstance(link.get("undo_mode", ""), str):
+        raise ValueError("invalid speleodb link")
+    requires = doc.get("requires", [])
+    if not isinstance(requires, list) or any(
+        not isinstance(f, str) or len(f.encode("utf-8")) > 256 for f in requires
+    ):
+        raise ValueError("invalid requires")
+    read_only = [f for f in requires if f not in KNOWN_FEATURES]
+
+    def record(obj, fields):
+        if not isinstance(obj, dict):
+            raise ValueError("expected an object")
+        for key in obj.keys() - fields.split():
+            read_only.append(f"unknown survey key {key}")
+        return obj
+
+    def enum(value, choices, fallback):
+        if not isinstance(value, str):
+            raise ValueError("expected an enum string")
+        if value not in choices:
+            read_only.append(f"unknown value {value!r}")
+            return fallback
+        return value
+
+    def check_azimuth(obj):
+        if "azimuth" in obj:
+            ref = record(obj["azimuth"], "north correction source epoch")
+            enum(ref.get("north", "magnetic"), ("magnetic", "true", "grid"), "magnetic")
+            source = ref.get("source", "unknown")
+            enum(source, ("unknown", "file", "manual", "igrf"), "unknown")
+            if (source == "igrf") != ("epoch" in ref):
+                read_only.append("unrecognized azimuth source and epoch")
+            if "epoch" in ref:
+                integer(ref["epoch"])
+
+    def rows(obj, key):
+        items = obj.get(key, [])
+        if not isinstance(items, list):
+            raise ValueError(f"expected an array for {key}")
+        return items
+
+    check_azimuth(doc.get("settings", {}))
+    record(doc.get("imports", {}), "files lines")
+    counters = record(doc.get("counters", {}), "station line closure section")
+    for key in counters.keys() & {"station", "line", "closure", "section"}:
+        integer(counters[key])
+    for section in rows(doc, "sections"):
+        record(section, "id name color")
+        integer(section.get("id"))
+    for datum in rows(doc, "datums"):
+        record(datum, "station via lat lon depth accuracy entrance correction")
+        integer(datum.get("station"))
+        if "via" in datum:
+            integer(datum["via"])
+        if "correction" in datum:
+            dx, dy = rows(datum, "correction")
+            number(dx)
+            number(dy)
+    for placement in rows(doc, "placements"):
+        record(placement, "station x y")
+        integer(placement.get("station"))
+    for warning in rows(doc, "ignored_warnings"):
+        record(warning, "shot code at comment")
 
     stations = {}
-    for row in doc.get("stations", []):
-        extras = row[2] if len(row) > 2 else {}
-        stations[row[0]] = {"id": row[0], "name": row[1], **extras}
+    for row in rows(doc, "stations"):
+        if not isinstance(row, list) or len(row) not in (2, 3):
+            raise ValueError("invalid station row")
+        sid, name = integer(row[0]), row[1]
+        if sid in stations:
+            raise ValueError("duplicate station")
+        extras = record(row[2] if len(row) == 3 else {}, "comment external archived")
+        for child in rows(extras, "archived"):
+            record(child, "id name comment external into lines")
+            integer(child.get("id"))
+            if "into" in child:
+                integer(child["into"])
+            for line_id in rows(child, "lines"):
+                integer(line_id)
+        stations[sid] = {**extras, "id": sid, "name": name}
 
-    # A closure that archives an end shows that end as its other end (5.12).
     kept_end = {}
-    for closure in doc.get("closures", []):
-        if closure.get("archived") == "a":
-            kept_end[closure["a"]] = closure["b"]
-        elif closure.get("archived") == "b":
-            kept_end[closure["b"]] = closure["a"]
+    for closure in rows(doc, "closures"):
+        record(closure, "id a a_via b b_via strategy archived")
+        integer(closure.get("id"))
+        a, b = integer(closure.get("a")), integer(closure.get("b"))
+        for key in ("a_via", "b_via"):
+            if key in closure:
+                integer(closure[key])
+        enum(closure.get("strategy", "batch"), ("batch", "move", "tie"), "batch")
+        if "archived" in closure:
+            end = enum(closure["archived"], ("a", "b"), None)
+            if end is not None:
+                retired, kept = (a, b) if end == "a" else (b, a)
+                if retired in kept_end:
+                    raise ValueError("station archived twice")
+                kept_end[retired] = kept
 
     def shown(station_id):
-        """The station (name, Station ID, comment) a slot at `station_id` shows."""
+        integer(station_id)
         seen = set()
-        while station_id in kept_end and station_id not in seen:
+        while station_id in kept_end:
+            if station_id in seen:
+                raise ValueError("closure cycle")
             seen.add(station_id)
             station_id = kept_end[station_id]
         return stations[station_id]
 
+    def credit_object(obj):
+        record(obj, "surveyors explorers date")
+        for role in ("surveyors", "explorers"):
+            for person in rows(obj, role):
+                record(person, "name email")
+        return obj
+
+    credits = rows(doc, "credits")
+    for entry in credits:
+        credit_object(entry)
+
+    def credit(value):
+        if value is None:
+            return None
+        if isinstance(value, dict):
+            return credit_object(value)
+        if type(value) is not int or not 0 <= value < len(credits):
+            raise ValueError("invalid credit index")
+        return credits[value]
+
     lines = []
-    for element in doc.get("lines", []):
-        if isinstance(element, dict):            # a line header
-            line = dict(element, shots=[])
+    for element in rows(doc, "lines"):
+        if isinstance(element, dict):
+            record(element, "id name color direction sigma_scale section azimuth "
+                            "surveyor date credit start hand")
+            integer(element.get("id"))
+            previous = integer(element.get("start"))
+            if "section" in element:
+                integer(element["section"])
+            for move in rows(element, "hand"):
+                station, dx, dy, dz = move
+                integer(station)
+                for offset in (dx, dy, dz):
+                    number(offset)
+            check_azimuth(element)
+            scale = number(element.get("sigma_scale", 1.0))
+            if scale <= 0.0:
+                raise ValueError("sigma_scale must be positive")
+            direction = enum(element.get("direction", "in"), ("in", "out"), "in")
+            line = dict(element, shots=[], sigma_scale=scale, direction=direction,
+                        credit=credit(element.get("credit")))
             lines.append(line)
             continue
+        if not lines:
+            raise ValueError("shot before line header")
+        if not isinstance(element, list) or len(element) < 7:
+            raise ValueError("invalid shot row")
         uuid, to, length, az_in, az_out, depth_in, depth_out, *tail = element
         extras = tail.pop() if tail and isinstance(tail[-1], dict) else {}
-        left, right, up, down = (tail + [None] * 4)[:4]
-        previous = line["shots"][-1]["to"] if line["shots"] else line["start"]
-        kind = extras.get("kind", "normal")
+        if len(tail) > 4:
+            raise ValueError("too many LRUD cells")
+        record(extras, "kind pitch_in pitch_out temperature marker comment credit")
+        if "marker" in extras:
+            integer(extras["marker"])
+        kind = enum(extras.get("kind", "normal"), ("normal", "jump", "reference"),
+                    "reference")
+        tail.extend([None] * (4 - len(tail)))
         line["shots"].append({
-            "uuid": uuid, "from": previous, "to": to,
-            "length": float(length), "azimuth_in": float(az_in),
-            "azimuth_out": float(az_out), "depth_in": float(depth_in),
-            "depth_out": float(depth_out),
-            "lrud": (left, right, up, down),
-            "kind": kind if kind in KINDS else "reference",
-            "comment": extras.get("comment"),
-            "credit": extras["credit"] if "credit" in extras else line.get("credit"),
+            "uuid": uuid, "from": previous, "to": integer(to),
+            "length": number(length), "azimuth_in": number(az_in),
+            "azimuth_out": number(az_out), "depth_in": number(depth_in),
+            "depth_out": number(depth_out),
+            "lrud": tuple(None if v is None else number(v) for v in tail),
+            "kind": kind, "comment": extras.get("comment"),
+            "credit": credit(extras["credit"]) if "credit" in extras else line["credit"],
         })
-    return doc, stations, lines, shown, unknown_features
+        previous = to
+    return doc, stations, lines, shown, read_only
 ```
 
-Python's `json` parses `-0` (no fraction) as the integer 0. Stalagmight always
-writes `-0.0`, which Python reads as the float `-0.0`.
+The `parse_int` hook preserves a bare `-0` as `-0.0`. Ordinary `-0.0`
+already parses as a negative float. Exact type checks exclude booleans,
+which Python otherwise accepts as integers.
 
 ## 11. Limits
 
-Stalagmight refuses, while it reads (before holding them in memory), files
-over 256 MiB and files holding more than 2,100,000 stations, archived stations
-(each counted once plus once per line it names), hand moves or datums, 100,000 lines, placements or Sections, 2,000,000 shots,
-ignored warnings, import hashes or credited people, 50,000 closures, 10,000
-preserved unknown keys and members (tier 2, section 7, and `requires` names)
-in all, any `requires` feature name over 256 bytes (refused as invalid rather
-than opened read-only), or an object with more than 10,100 members (known and
-unknown keys together). Unknown keys of survey records (tier 1) are not held, so they count
-only against their object's 10,100: a newer writer that adds a key to every
-shot gives a file that opens read-only at any size. Up to 10,000 unknown
-`local` keys are kept; more are dropped (tier 3 never refuses). The id and per-line bounds of section 6 (rule 1 and
-rule 9) are validity rules: a file breaking them is refused after reading,
-with the repair offer, and is never written.
-Preserved unknown content nested deeper than 128 levels is refused. A history
-of more than 65,536 entries is dropped (not refused). Servers should apply
-caps that fit their own deadlines.
+**Decode limits.** Stalagmight caps v2 input at 256 MiB and checks these
+counts while parsing. Limits apply separately unless marked as combined.
+
+| Limit | Counted items |
+|---|---|
+| 2,100,000 | Stations, archived entries (each entry plus each line it names), hand moves, datums |
+| 2,000,000 | Shots, ignored warnings, import hashes (files and lines combined), credited people, credit dictionary entries |
+| 100,000 | Line headers, placements, Sections |
+| 50,000 | Closures |
+| 10,100 | Members of a top-level or small record object |
+| 10,000 | Preserved Tier 2 keys and members plus `requires` names, combined |
+
+Tier 1 unknown keys count against their object limit only. Preserved
+unknown content deeper than 128 levels and feature names longer than 256
+UTF-8 bytes are refused. Excess unknown `local` keys beyond 10,000 are
+dropped. History exceeding 65,536 entries (undo and redo together) is
+dropped as a whole. Servers should set resource caps for their own budgets.
+
+**Stalagmight session limits.** The 100,000-line decode cap bounds work
+before model validation. Stalagmight assigns 32-bit session shot ids on load
+as `line_id * 100000 + zero_based_index`. Validation therefore limits line
+ids to `0` through `42,948` (at most 42,949 distinct lines), `counters.line`
+to 42,949 and each line to 99,999 shots. A file can pass the decode cap and
+still exceed those limits. They constrain what Stalagmight can open and
+save, independently of the public `LineId < 2^31` rule.
 
 ## 12. How Stalagmight saves
 
@@ -851,13 +1089,17 @@ For context; nothing here changes the format. The app's side is
 - **Opening loads the file into memory** (after a SpeleoDB link preflight) and
   holds no handle on it while the project is open. Opening never converts a
   legacy file on disk (conversion happens in memory until save) or modifies
-  survey data, though three narrow writes can happen during an open
+  survey data on disk, though three narrow project-file writes can happen
   ([saving.md, What an open writes](saving.md#what-an-open-writes)): rolling
   back a hot SQLite `-journal` during the link preflight on a legacy file,
   persisting a materialized default `speleodb.undo_mode` on a linked version 2
   file that lacked one, and clearing a stale `local.speleodb.unpushed` mark
   when the survey matches its BASE digest (the latter two via local-only
-  rewrites that copy all other members and history byte for byte).
+  rewrites that keep the survey and history byte for byte).
+- **Display settings** live in `DisplayStore` under
+  `<data_local_dir>/display-settings/` (5.6). Opening can seed the store.
+  Toggling a setting never rewrites `.stalx`, even for read-only or legacy
+  projects.
 - **A save** validates the survey (section 6) and refuses to write an invalid
   one, writes a length-bounded unique sibling temp file
   (`<prefix>.<pid>.<seq>.<rand>.tmp`, at most 255 bytes) beside the file,
@@ -884,24 +1126,27 @@ For context; nothing here changes the format. The app's side is
   until the file fits the 5 MiB upload limit. An Unwind position recorded
   without a watermark ships no undo at all (the inherited extent is
   unknown). It is sent as `application/json`, named `project.stalx`.
-- **"Save a Copy" of a SpeleoDB project** writes no `speleodb`, no
-  `local.speleodb` and no undo entries inherited from the server.
+- **Save a Copy** clones the managed project with a fresh UUIDv4
+  `project.id` before encoding in `Mode::DetachedCopy`. The copy omits
+  `speleodb` and all of `local`, drops inherited history and gets its own
+  display settings in app data when available. The managed file keeps its id.
 - **The BASE survey digest.** `local.speleodb.unpushed` is written the moment
   an edit is made, the edit itself only with the next save, so a file can be
   marked over exactly the survey of its `base` revision (the edit was lost).
   Stalagmight records `local.speleodb.base_survey` when it installs a
   downloaded revision and after an upload lands, and counts a marked file
-  whose survey has that digest as holding nothing to upload. The digest is
-  SHA-256, written as `sha256:` and lowercase hex, over the bytes
-  `stalagmight survey digest 2` and a newline, then these fields, each
+  whose survey has that digest as holding nothing to upload.
+  `survey_digest` computes SHA-256, written as `sha256:` and lowercase
+  hex, over the bytes `stalagmight survey digest 2` and a newline,
+  then these fields, each
   preceded by its length in bytes as an unsigned 64-bit little-endian
   integer: the `base` revision id; then, for every top-level member except
   `format`, `version`, `solver`, `generator`, `summary`, `local`, `history`,
   `end` and `counters` (the next ids to hand out: an add and its Undo leave
   them advanced over a survey that is the revision's again), sorted by key,
-  its key and its value's text as written, with
-  `project` without its `modified` key and `speleodb` without `endpoint` and
-  `name` (their other members re-joined in file order, no whitespace). It
+  its key and its value's text as written. Exclude `project.id`,
+  `project.modified`, `speleodb.endpoint` and `speleodb.name`, rejoining
+  the remaining keys of those objects in file order without whitespace. It
   describes the `base` revision, not the file, and it is bound to that revision
   id. It is recorded only for bytes known to be that revision's (an install of
   that very revision, never a Restore of an older one over a newer base), and it
@@ -912,13 +1157,10 @@ For context; nothing here changes the format. The app's side is
   it records moves `last_edit` alone, so the digest stops counting from there
   (that writer may also have uploaded, which the digest cannot know of). A writer
   that uploads without computing it should remove both.
-- **Local-only rewrites.** Changes to the link, the sync state, display
-  settings and the history alone rewrite those members and copy every other
-  member byte for byte, even when the file is open read-only. When the
-  history did not load (unreadable entries, a newer history format, a
-  read-only file), the rewrite copies `history` byte for byte too, so a
-  display toggle never erases what another build can still undo; unknown
-  keys of `local` are written back as read (section 7). Renaming a project
+- **Local-only rewrites.** Changes to the link, sync state or history can
+  rewrite `speleodb`, `local` and `history` while copying the survey values
+  byte for byte, even on a read-only file. Unloaded history is copied intact.
+  Unknown keys of `local` survive as described in section 7. Renaming a project
   from its Recent Projects card rewrites `project.name` and `summary.name`
   the same way.
 - **A legacy (SQLite) file** is converted in memory when opened; its first save
@@ -931,19 +1173,19 @@ For context; nothing here changes the format. The app's side is
   Until that save the file is not converted to version 2 (though opening a
   legacy file with a hot `-journal` may roll that journal back in place during
   the SpeleoDB link preflight). Its undo history is not converted.
-- **A version 2 file without `archived-stations`** (an earlier build of
-  version 2 wrote it) is upgraded in memory when opened, as a legacy file is
-  converted: each junction keeps the station on its longest line (its
-  measured length, Reference shots excluded; a tie keeps the lowest Station
-  ID), the others archived under it (none inside another: an earlier file
-  had no `into`, and one it holds is dropped), each naming the line that knew
-  it, and the
-  junction's one comment stays with the kept station; each loop closure
-  archives the end that is not on the longest line, in list order, unless
-  rule 12 refuses, and then neither; a name two native slots of a line now
-  show for two stations (rule 8) takes a letter suffix (`12` -> `12a`) on
-  the station shown on fewer lines. A junction slot that shows the kept
-  station or a closure-archived end is no reason for a letter. Stalagmight
+- **Earlier v2 files.** Only a station carrying legacy `aliases` triggers the
+  in-memory upgrade. An empty `requires` list is normal. If the file
+  explicitly lists `"archived-stations"`, `aliases` is treated as unknown
+  Tier 1 content instead. A station containing both `aliases` and `archived`
+  is invalid. During upgrade, each junction keeps the station on its
+  longest measured line (Reference shots excluded, lowest Station ID wins
+  ties) and its shared comment. Other identities are archived directly
+  under it, with no `into` links. Each closure with no archived end uses
+  the same longest-line rule to choose which end to keep. In list order,
+  a closure that would violate rule 12 archives neither end. When
+  two native slots now show different stations by one name (rule 8), a
+  letter suffix (`12` -> `12a`) goes to the station shown on fewer lines.
+  A foreign slot or a closure-archived end causes no collision. Stalagmight
   lists what is shown differently. Until the first save the file is not
   upgraded on disk, apart from the local-only rewrites above, which keep its
   survey and history as they are; that save keeps the original in the backups
@@ -965,15 +1207,15 @@ what Stalagmight writes for it (a test keeps it so).
 <!-- example:begin -->
 
 ```json
-{"format":"stalx","version":2,"solver":1,"requires":["archived-stations"],
+{"format":"stalx","version":2,"solver":1,"requires":[],
 "conventions":{"length":"m","angles":"deg","azimuth":"cw-from-north","inclination":"+down","depth":"+down","local":"enu-m","gps":"wgs84-deg","temperature":"degC"},
 "generator":"Stalagmight 0.6.0",
 "summary":{"name":"Cenote Example","lines":3,"stations":7,"shots":5,"length":33.75,"center":[-87.25,20.5],"bounds":[-87.25,20.5,-87.25,20.5],"speleodb":"0f6c1d2e-3b4a-4c5d-8e9f-a0b1c2d3e4f5"},
-"project":{"name":"Cenote Example","location":"Synthetic, nowhere","created":"2025-11-20T12:00:00.123456789Z","modified":"2025-11-20T13:00:00.000000000Z"},
+"project":{"id":"d7f0a3b2-e630-4026-896d-55b3566f7332","name":"Cenote Example","location":"Synthetic, nowhere","created":"2025-11-20T12:00:00.123456789Z","modified":"2025-11-20T13:00:00.000000000Z"},
 "settings":{"validation":{"warn_shot_length_min":0.3,"warn_shot_length_max":50.0,"warn_depth_change_per_shot_max":10.0,"warn_azimuth_deviation_max":30.0,"azimuth_diff_threshold":20.0,"pitch_diff_threshold":10.0,"inclination_depth_diff_threshold":15.0}},
-"counters":{"station":8,"closure":2,"section":1},
+"counters":{"station":8,"line":3,"closure":2,"section":1},
 "speleodb":{"endpoint":"https://speleodb.example","project":"0f6c1d2e-3b4a-4c5d-8e9f-a0b1c2d3e4f5","name":"Cenote Example","undo_mode":"full"},
-"local":{"display":{"grid":true},"speleodb":{"base":"3a7bd3e2360a3d29eea436fcfb7e44c735d117c4","unpushed":true,"last_edit":"2025-11-20T13:00:00.000000000Z"}},
+"local":{"speleodb":{"base":"3a7bd3e2360a3d29eea436fcfb7e44c735d117c4","unpushed":true,"last_edit":"2025-11-20T13:00:00.000000000Z"}},
 "sections":[
 {"id":0,"name":"Upstream","color":"#4ecdc4"}
 ],
@@ -986,14 +1228,17 @@ what Stalagmight writes for it (a test keeps it so).
 [5,"C0"],
 [6,"C1"]
 ],
+"credits":[
+{"surveyors":[{"name":"A. Diver"}],"date":"2026-03-14"}
+],
 "lines":[
-{"id":0,"name":"Main","color":"#ff6b6b","direction":"in","quality":1.0,"section":0,"credit":{"surveyors":[{"name":"A. Diver"}],"date":"2026-03-14"},"start":0},
+{"id":0,"name":"Main","color":"#ff6b6b","direction":"in","sigma_scale":1.0,"section":0,"credit":0,"start":0},
 ["5f0c2a1e-0000-4000-8000-000000000001",1,12.5,90.0,90.0,3.0,4.5,1.5,2.0,null,0.5],
 ["5f0c2a1e-0000-4000-8000-000000000002",2,8.25,92.5,92.5,4.5,6.0],
 ["5f0c2a1e-0000-4000-8000-000000000003",3,4.0,180.0,180.0,6.0,-0.0,{"kind":"jump","comment":"restriction, \"silt\"","credit":null}],
-{"id":1,"name":"Side","color":"#95e1d3","direction":"out","quality":1.0,"azimuth":{"north":"magnetic","correction":-1.5,"source":"igrf","epoch":2026},"credit":{"surveyors":[{"name":"A. Diver"}],"date":"2026-03-14"},"start":2},
+{"id":1,"name":"Side","color":"#95e1d3","direction":"out","sigma_scale":1.0,"azimuth":{"north":"magnetic","correction":-1.5,"source":"igrf","epoch":2026},"credit":0,"start":2},
 ["5f0c2a1e-0000-4000-8000-000000000004",4,6.0,0.0,0.0,6.0,7.0,{"pitch_in":-10.0,"temperature":24.5}],
-{"id":2,"name":"Unconnected","color":"#abc","direction":"in","quality":1.0,"credit":{"surveyors":[{"name":"A. Diver"}],"date":"2026-03-14"},"start":5},
+{"id":2,"name":"Unconnected","color":"#abc","direction":"in","sigma_scale":1.0,"credit":0,"start":5},
 ["5f0c2a1e-0000-4000-8000-000000000005",6,3.0,45.0,45.0,2.0,2.0]
 ],
 "datums":[
@@ -1008,7 +1253,9 @@ what Stalagmight writes for it (a test keeps it so).
 "ignored_warnings":[
 {"shot":"5f0c2a1e-0000-4000-8000-000000000003","code":"SHORT_SHOT","at":"2025-11-20T12:50:00.000000000Z","comment":"checked on the dive"}
 ],
-"imports":{"files":["9f86d081884c7d65"]},
+"imports":{"files":[
+"9f86d081884c7d65"
+]},
 "history":{"undo":[
 {"t":"2025-11-20T12:59:00.000000000Z","k":"update_shot","label":"Edit shot A2-A3","ops":[]}
 ]},
@@ -1017,7 +1264,8 @@ what Stalagmight writes for it (a test keeps it so).
 
 Reading it: line `Main` runs A0 -> A1 -> A2 -> A3; line `Side` starts at the
 junction A2 (station 2) and runs to B1. The third shot of `Main` has no credit
-(`"credit":null`); the others take the header's. Station 2 used to be two
+(`"credit":null`). All other shots inherit index `0` from their headers,
+which resolves to the first entry in `credits`. Station 2 used to be two
 stations: A2 was kept, and Side's own station there is archived in it (id 7,
 the name `B0`, its own comment), so both lines show A2 and its comment there,
 and detaching Side from A2 brings B0 back. The datum on A0 is the frame and

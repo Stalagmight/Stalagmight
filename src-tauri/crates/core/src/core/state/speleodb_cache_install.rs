@@ -10,8 +10,7 @@
 //! history rule applied ([`InheritedUndo`]). Only then is anything locked or
 //! written, and the cache file is always version 2: a legacy revision is
 //! upgraded on install (its original stays on the server). So is a version 2
-//! revision an earlier build wrote (no `archived-stations` feature, plan
-//! 2026-11-23 RS 8.2): the cache gets the upgraded survey, its notice points
+//! revision carrying legacy station aliases. Its conversion notice points
 //! at the server's revision, and its history (of the survey before the
 //! upgrade) is dropped. Only a download that opens read-only keeps its bytes;
 //! its copy stays the earlier file, upgraded at every open.
@@ -20,6 +19,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::conversion_notice::ConversionNotice;
+use super::display_store::DisplayKeys;
 use super::open_file::FileState;
 use super::project_load::Opened;
 use super::speleodb_cache::{InheritedUndo, LocalEditsPolicy, OpenProjectToken};
@@ -183,22 +183,18 @@ impl PreparedDownload {
         self
     }
 
-    /// The bytes the cache file gets, with `display` (the outgoing copy's view
-    /// toggles) as its per-machine view. When the bytes are known to be the
-    /// link's BASE revision ([`Self::holding_revision`]), the digest of the survey
-    /// they hold is recorded as BASE's (`local.speleodb.base_survey`, S2). A
-    /// Restore of an older revision holds another revision than its BASE (the
-    /// server tip it rides on) and records none, whatever its dirty bit says: a
-    /// digest there would let the first save clear the Restore's mark, and Done
-    /// would then hand the lock back with the Restore never uploaded.
-    pub(super) fn cache_bytes(
-        &mut self,
-        display: BTreeMap<String, String>,
-    ) -> Result<Vec<u8>, SpeleoDbError> {
+    /// The bytes the cache file gets. When the bytes are known to be the link's
+    /// BASE revision ([`Self::holding_revision`]), the digest of the survey they
+    /// hold is recorded as BASE's (`local.speleodb.base_survey`, S2). A Restore
+    /// of an older revision holds another revision than its BASE (the server tip
+    /// it rides on) and records none, whatever its dirty bit says: a digest
+    /// there would let the first save clear the Restore's mark, and Done would
+    /// then hand the lock back with the Restore never uploaded.
+    pub(super) fn cache_bytes(&mut self) -> Result<Vec<u8>, SpeleoDbError> {
         let failed = |e: EncodeError| {
             SpeleoDbError::Io(format!("could not write the downloaded project: {e}"))
         };
-        self.extras.local.display = display;
+        self.extras.local.display.clear();
         self.extras.local.speleodb.base_survey = None;
         self.extras.local.speleodb.base_survey_edit = None;
         let rewrite = |src: &[u8], extras: &Extras| {
@@ -232,7 +228,13 @@ impl PreparedDownload {
 
     /// The opened project the prepared reload commits, now that its bytes are
     /// at `dest` with `fingerprint`.
-    pub(super) fn into_opened(self, dest: PathBuf, fingerprint: Fingerprint) -> Opened {
+    pub(super) fn into_opened(
+        self,
+        dest: PathBuf,
+        fingerprint: Fingerprint,
+        display_keys: DisplayKeys,
+        display_settings: BTreeMap<String, String>,
+    ) -> Opened {
         let Self {
             mut project,
             extras,
@@ -244,6 +246,9 @@ impl PreparedDownload {
         } = self;
         project.file_path = Some(dest);
         let mut file = FileState::from_v2(extras, fingerprint, None);
+        file.display_keys = display_keys;
+        file.persisted_display = display_settings.clone();
+        file.display_settings = display_settings;
         file.legacy_parity = legacy_parity;
         file.conversion = conversion;
         file.upgrade_pending = upgrade_pending;
@@ -489,7 +494,7 @@ impl AppState {
         // legacy copy the cheap read declines is read through the migration, which
         // must not run under the `project` guard. Another install cannot land in between: it would move
         // the session generation, which the commit below checks.
-        let on_disk_display = super::speleodb_cache::file_display(dest);
+        let on_disk_display = self.outgoing_display_for_path(dest);
         let _lock_ops = self.speleodb_lock_ops_guard();
         // After the wait above, which can span another operation's network calls.
         if let Some(agreed) = agreed {
@@ -544,13 +549,25 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // The open copy's toggles in memory are the authority for its own file.
+        let incoming_keys = DisplayKeys::for_project(prepared.project.id.as_deref(), Some(dest));
         let display = if replaces_open {
             self.with_file(|file| file.display_settings().clone())
-        } else {
+        } else if !on_disk_display.is_empty() {
             on_disk_display
+        } else {
+            self.display_store.load(&incoming_keys).unwrap_or_default()
         };
-        let bytes = prepared.cache_bytes(display)?;
+        let bytes = prepared.cache_bytes()?;
         super::speleodb_reload::install_cache_bytes(dest, &bytes)?;
+        if !display.is_empty() {
+            if let Err(error) = self.display_store.save(&incoming_keys, &display) {
+                tracing::warn!(
+                    error = %error,
+                    purpose = "preserve display settings across SpeleoDB cache replace",
+                    "Could not save display settings to app-data store"
+                );
+            }
+        }
         // The frontend opens the cache path next; the file is version 2 by
         // then, so the open has nothing to compare: hand it the notice, for
         // exactly these bytes (any other copy at the path never shows it).
@@ -683,7 +700,7 @@ mod tests {
                 &DecodeOptions::default(),
             )
             .expect("prepare");
-        let bytes = prepared.cache_bytes(BTreeMap::new()).expect("bytes");
+        let bytes = prepared.cache_bytes().expect("bytes");
         let original = std::fs::read(&source).expect("source");
         let body = |text: &[u8]| {
             let text = String::from_utf8_lossy(text).into_owned();
@@ -720,7 +737,7 @@ mod tests {
             "the project's own policy, not this machine's default"
         );
         let dest = dir.path().join("cache").join("project.stalx");
-        let bytes = prepared.cache_bytes(BTreeMap::new()).expect("bytes");
+        let bytes = prepared.cache_bytes().expect("bytes");
         super::super::speleodb_reload::install_cache_bytes(&dest, &bytes).expect("install");
         let link = link_on_disk(&dest).expect("linked");
         assert_eq!(link.endpoint, "https://example.com");

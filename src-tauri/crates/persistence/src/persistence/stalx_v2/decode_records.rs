@@ -6,7 +6,7 @@
 //! model type. Counts are checked as records arrive, so a hostile file cannot
 //! make the reader allocate past a [`CountLimits`] cap.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -14,8 +14,8 @@ use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqA
 
 use crate::models::survey::{ArchivedStation, Line, Shot, Station};
 use crate::models::{
-    AzimuthReference, CorrectionSource, LineId, NorthReference, Person, ShotKind, StationId,
-    SurveyCredit, SurveyDirection,
+    AzimuthReference, CorrectionSource, LineId, NorthReference, ShotKind, StationId, SurveyCredit,
+    SurveyDirection,
 };
 
 use super::error::DecodeError;
@@ -23,6 +23,10 @@ use super::scan::{Key, MAX_SMALL_MEMBERS};
 use super::tokens;
 use super::types::{CountLimits, Limit};
 use super::write::parse_date;
+
+mod credits;
+pub(super) use credits::CreditsSeed;
+use credits::{Credit, CreditSeed};
 
 // ---------------------------------------------------------------------------
 // Context
@@ -78,7 +82,9 @@ pub(super) struct Ctx<'l> {
     /// Paths of unknown structural content (tier 1), the first few.
     pub(super) unknown: Vec<String>,
     pub(super) unknown_total: usize,
-    credits: HashMap<SurveyCredit, Arc<SurveyCredit>>,
+    pub(super) has_archived_stations_feature: bool,
+    pub(super) seen_aliases: bool,
+    credits: HashSet<Arc<SurveyCredit>>,
 }
 
 impl<'l> Ctx<'l> {
@@ -93,7 +99,9 @@ impl<'l> Ctx<'l> {
             fail: None,
             unknown: Vec::new(),
             unknown_total: 0,
-            credits: HashMap::new(),
+            has_archived_stations_feature: false,
+            seen_aliases: false,
+            credits: HashSet::new(),
         }
     }
 
@@ -182,8 +190,8 @@ impl<'l> Ctx<'l> {
         if let Some(shared) = self.credits.get(&credit) {
             return Arc::clone(shared);
         }
-        let shared = Arc::new(credit.clone());
-        self.credits.insert(credit, Arc::clone(&shared));
+        let shared = Arc::new(credit);
+        self.credits.insert(Arc::clone(&shared));
         shared
     }
 }
@@ -379,15 +387,16 @@ impl<'de> Visitor<'de> for StationExtrasSeed<'_, '_> {
                 continue;
             };
             seen(ctx, &mut mask, index, &key)?;
+            if mask & (1 << 1) != 0 && mask & (1 << 3) != 0 {
+                return Err(ctx.bad("a station cannot have both aliases and archived records"));
+            }
             match index {
                 0 => self.station.comment = Some(value(&mut map, ctx, "comment")?),
+                1 if ctx.has_archived_stations_feature => {
+                    skip_unknown(&mut map, ctx, &mut others, &key)?;
+                }
                 1 => {
-                    // An earlier version 2 file's U1 alias rows, read in
-                    // the form the load-time upgrade consumes (RS 8.2 step
-                    // 1, `super::upgrade`): each a record naming its line
-                    // (the latest naming a line names it, the earlier ones
-                    // are history; a nameless one takes the name the line
-                    // showed, the station's own).
+                    ctx.seen_aliases = true;
                     ctx.field = "aliases";
                     let mut aliases = Vec::new();
                     map.next_value_seed(AliasesSeed {
@@ -683,8 +692,27 @@ impl<'de> Visitor<'de> for AliasSeed<'_, '_> {
 
 /// A line being read, with the credit its header declares for its shots.
 pub(super) struct LineBuild {
-    pub(super) line: Line,
-    credit: Option<Arc<SurveyCredit>>,
+    line: Line,
+    credit: Credit,
+    overrides: Vec<(usize, Credit)>,
+}
+
+impl LineBuild {
+    /// Resolve even unused defaults. The dictionary may follow the lines.
+    pub(super) fn finish(mut self, credits: &[Arc<SurveyCredit>]) -> Result<Line, DecodeError> {
+        let id = self.line.id;
+        let shared = self.credit.resolve(credits, || format!("line {id}"))?;
+        if let Some(shared) = shared {
+            for shot in &mut self.line.shots {
+                shot.credit = Some(Arc::clone(&shared));
+            }
+        }
+        for (i, own) in self.overrides {
+            self.line.shots[i].credit =
+                own.resolve(credits, || format!("shot {i} of line {id}"))?;
+        }
+        Ok(self.line)
+    }
 }
 
 /// The `lines` member: a line header object, then that line's shot rows,
@@ -768,8 +796,11 @@ impl<'de> Visitor<'de> for ElementSeed<'_, '_> {
         };
         // The per-line bound is `validate`'s (`TooManyShots`); the total is
         // capped here.
-        let shot = read_shot(seq, self.ctx, build.credit.as_ref())?;
+        let (shot, credit) = read_shot(seq, self.ctx)?;
         self.ctx.count(Limit::Shots, 1)?;
+        if let Some(credit) = credit {
+            build.overrides.push((build.line.shots.len(), credit));
+        }
         build.line.shots.push(shot);
         Ok(())
     }
@@ -784,7 +815,7 @@ fn read_line_header<'de, A: MapAccess<'de>>(
         "name",
         "color",
         "direction",
-        "quality",
+        "sigma_scale",
         "section",
         "azimuth",
         "surveyor",
@@ -804,7 +835,7 @@ fn read_line_header<'de, A: MapAccess<'de>>(
     let mut azimuth = None;
     let mut surveyor = None;
     let mut date = None;
-    let mut credit = None;
+    let mut credit = Credit::Nobody;
     let mut start: Option<StationId> = None;
     let mut hand = BTreeMap::new();
     while let Some(key) = map.next_key::<Key<'de>>()? {
@@ -825,7 +856,7 @@ fn read_line_header<'de, A: MapAccess<'de>>(
                     SurveyDirection::In
                 });
             }
-            4 => quality = value(&mut map, ctx, "quality")?,
+            4 => quality = value(&mut map, ctx, "sigma_scale")?,
             5 => section = Some(value(&mut map, ctx, "section")?),
             6 => {
                 ctx.field = "azimuth";
@@ -843,9 +874,8 @@ fn read_line_header<'de, A: MapAccess<'de>>(
             }
             9 => {
                 ctx.field = "credit";
-                let read = map.next_value_seed(OptCreditSeed { ctx: &mut *ctx })?;
+                credit = map.next_value_seed(CreditSeed { ctx: &mut *ctx })?;
                 ctx.field = "";
-                credit = read.map(|c| ctx.intern(c));
             }
             10 => start = Some(value(&mut map, ctx, "start")?),
             _ => {
@@ -876,7 +906,11 @@ fn read_line_header<'de, A: MapAccess<'de>>(
         hand_moves: hand,
         next_shot_id: 0,
     };
-    Ok(LineBuild { line, credit })
+    Ok(LineBuild {
+        line,
+        credit,
+        overrides: Vec::new(),
+    })
 }
 
 struct HandSeed<'c, 'l> {
@@ -927,23 +961,14 @@ struct RowExtras {
     temperature: Option<f64>,
     marker: Option<u32>,
     comment: Option<String>,
-    credit: RowCredit,
-}
-
-/// A row's credit: the line header's, none (`"credit":null`), or its own.
-#[derive(Default)]
-enum RowCredit {
-    #[default]
-    Inherit,
-    Nobody,
-    Own(SurveyCredit),
+    /// Omitted inherits the line default. Explicit null clears it.
+    credit: Option<Credit>,
 }
 
 fn read_shot<'de, A: SeqAccess<'de>>(
     mut seq: A,
     ctx: &mut Ctx<'_>,
-    line_credit: Option<&Arc<SurveyCredit>>,
-) -> Result<Shot, A::Error> {
+) -> Result<(Shot, Option<Credit>), A::Error> {
     let uuid: String = cell(&mut seq, ctx, "uuid")?;
     let to: StationId = cell(&mut seq, ctx, "to")?;
     let length: f64 = cell(&mut seq, ctx, "length")?;
@@ -974,33 +999,31 @@ fn read_shot<'de, A: SeqAccess<'de>>(
         }
     }
     ctx.field = "";
-    let credit = match extras.credit {
-        RowCredit::Nobody => None,
-        RowCredit::Own(own) => Some(ctx.intern(own)),
-        RowCredit::Inherit => line_credit.map(Arc::clone),
-    };
     let [left, right, up, down] = lrud;
-    Ok(Shot {
-        id: 0,
-        uuid,
-        to,
-        azimuth_in,
-        azimuth_out,
-        length,
-        depth_in,
-        depth_out,
-        pitch_in: extras.pitch_in,
-        pitch_out: extras.pitch_out,
-        left,
-        right,
-        up,
-        down,
-        comment: extras.comment,
-        kind: extras.kind,
-        marker_index: extras.marker,
-        temperature: extras.temperature,
-        credit,
-    })
+    Ok((
+        Shot {
+            id: 0,
+            uuid,
+            to,
+            azimuth_in,
+            azimuth_out,
+            length,
+            depth_in,
+            depth_out,
+            pitch_in: extras.pitch_in,
+            pitch_out: extras.pitch_out,
+            left,
+            right,
+            up,
+            down,
+            comment: extras.comment,
+            kind: extras.kind,
+            marker_index: extras.marker,
+            temperature: extras.temperature,
+            credit: None,
+        },
+        extras.credit,
+    ))
 }
 
 struct TailSeed<'c, 'l> {
@@ -1080,10 +1103,7 @@ impl<'de> Visitor<'de> for TailSeed<'_, '_> {
                 5 => extras.comment = Some(value(&mut map, ctx, "comment")?),
                 _ => {
                     ctx.field = "credit";
-                    extras.credit = match map.next_value_seed(OptCreditSeed { ctx: &mut *ctx })? {
-                        Some(own) => RowCredit::Own(own),
-                        None => RowCredit::Nobody,
-                    };
+                    extras.credit = Some(map.next_value_seed(CreditSeed { ctx: &mut *ctx })?);
                     ctx.field = "";
                 }
             }
@@ -1093,153 +1113,8 @@ impl<'de> Visitor<'de> for TailSeed<'_, '_> {
 }
 
 // ---------------------------------------------------------------------------
-// Credits and azimuth references
+// Azimuth references
 // ---------------------------------------------------------------------------
-
-/// A credit object, or `null` for "no credit".
-pub(super) struct OptCreditSeed<'c, 'l> {
-    pub(super) ctx: &'c mut Ctx<'l>,
-}
-
-impl<'de> DeserializeSeed<'de> for OptCreditSeed<'_, '_> {
-    type Value = Option<SurveyCredit>;
-
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-        d.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for OptCreditSeed<'_, '_> {
-    type Value = Option<SurveyCredit>;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a credit object or null")
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        const KEYS: [&str; 3] = ["surveyors", "explorers", "date"];
-        let ctx = self.ctx;
-        let mut credit = SurveyCredit::default();
-        let mut mask = 0;
-        let mut others = OtherKeys::new();
-        while let Some(key) = map.next_key::<Key<'de>>()? {
-            let key = key.0;
-            let Some(index) = known(&KEYS, &key) else {
-                skip_unknown(&mut map, ctx, &mut others, &key)?;
-                continue;
-            };
-            seen(ctx, &mut mask, index, &key)?;
-            match index {
-                0 | 1 => {
-                    let out = if index == 0 {
-                        &mut credit.surveyors
-                    } else {
-                        &mut credit.explorers
-                    };
-                    ctx.field = KEYS[index];
-                    map.next_value_seed(PeopleSeed {
-                        ctx: &mut *ctx,
-                        out,
-                    })?;
-                    ctx.field = "";
-                }
-                _ => {
-                    let text: String = value(&mut map, ctx, "date")?;
-                    ctx.field = "date";
-                    credit.date = Some(
-                        parse_date(&text)
-                            .ok_or_else(|| ctx.bad(format!("{text:?} is not a date")))?,
-                    );
-                    ctx.field = "";
-                }
-            }
-        }
-        Ok(Some(credit))
-    }
-}
-
-struct PeopleSeed<'c, 'l> {
-    ctx: &'c mut Ctx<'l>,
-    out: &'c mut Vec<Person>,
-}
-
-impl<'de> DeserializeSeed<'de> for PeopleSeed<'_, '_> {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        d.deserialize_seq(self)
-    }
-}
-
-impl<'de> Visitor<'de> for PeopleSeed<'_, '_> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an array of people")
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        while let Some(person) = seq.next_element_seed(PersonSeed {
-            ctx: &mut *self.ctx,
-        })? {
-            self.ctx.count(Limit::CreditPeople, 1)?;
-            self.out.push(person);
-        }
-        Ok(())
-    }
-}
-
-struct PersonSeed<'c, 'l> {
-    ctx: &'c mut Ctx<'l>,
-}
-
-impl<'de> DeserializeSeed<'de> for PersonSeed<'_, '_> {
-    type Value = Person;
-
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Person, D::Error> {
-        d.deserialize_map(self)
-    }
-}
-
-impl<'de> Visitor<'de> for PersonSeed<'_, '_> {
-    type Value = Person;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a person {name, email?}")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Person, A::Error> {
-        const KEYS: [&str; 2] = ["name", "email"];
-        let ctx = self.ctx;
-        let mut mask = 0;
-        let mut others = OtherKeys::new();
-        let mut name = None;
-        let mut email = None;
-        while let Some(key) = map.next_key::<Key<'de>>()? {
-            let key = key.0;
-            let Some(index) = known(&KEYS, &key) else {
-                skip_unknown(&mut map, ctx, &mut others, &key)?;
-                continue;
-            };
-            seen(ctx, &mut mask, index, &key)?;
-            if index == 0 {
-                name = Some(value(&mut map, ctx, "name")?);
-            } else {
-                email = Some(value(&mut map, ctx, "email")?);
-            }
-        }
-        let name = name.ok_or_else(|| ctx.missing("name"))?;
-        Ok(Person { name, email })
-    }
-}
 
 /// An azimuth reference `{north, correction, source, epoch?}`, kept exactly
 /// as written (load never sanitises; geometry applies the type's rules).

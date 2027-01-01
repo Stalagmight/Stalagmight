@@ -121,6 +121,11 @@ impl Project {
                  position in 32 bits, so line ids past {MAX_LINE_ID} cannot hold shots"
             )));
         }
+        if !meta.quality.is_finite() || meta.quality <= 0.0 {
+            return Err(EditError::refused(
+                "Line sigma scale must be a finite positive number",
+            ));
+        }
         if shots.iter().any(|s| !s.all_finite()) {
             return Err(EditError::refused(
                 "Line has a shot with a non-finite (NaN/inf) value",

@@ -208,6 +208,7 @@ pub(super) fn read_conventions(raw: &RawValue, whole: &str) -> Result<(), Decode
 
 /// The `project` member's fields.
 pub(super) struct ProjectMeta {
+    pub(super) id: Option<String>,
     pub(super) name: String,
     pub(super) location: Option<String>,
     pub(super) created: DateTime<Utc>,
@@ -221,6 +222,7 @@ pub(super) fn read_project(
 ) -> Result<(ProjectMeta, Vec<(String, RawJson)>), DecodeError> {
     let mut fields = Fields::of(raw, "the project member", whole)?;
     let meta = ProjectMeta {
+        id: fields.opt("id")?,
         name: fields.req("name")?,
         location: fields.opt("location")?,
         created: fields.req_time("created")?,
@@ -294,6 +296,7 @@ pub(super) fn read_settings(
 #[derive(Debug, Default)]
 pub(super) struct RawCounters {
     pub(super) station: Option<u32>,
+    pub(super) line: Option<u32>,
     pub(super) closure: Option<u64>,
     pub(super) section: Option<u32>,
 }
@@ -306,6 +309,7 @@ pub(super) fn read_counters(
     let mut fields = Fields::of(raw, "the counters member", whole)?;
     let counters = RawCounters {
         station: fields.opt("station")?,
+        line: fields.opt("line")?,
         closure: fields.big("closure")?,
         section: fields.opt("section")?,
     };
@@ -320,13 +324,19 @@ pub(super) fn read_speleodb(
     ctx: &mut Ctx<'_>,
 ) -> Result<(SpeleoDbLink, Vec<(String, RawJson)>), DecodeError> {
     let mut fields = Fields::of(raw, "the speleodb member", whole)?;
+    let (undo_mode, undo_mode_raw) = match fields.opt::<String>("undo_mode")? {
+        Some(token) => {
+            let (mode, raw) = tokens::parse_undo_mode(&token);
+            (Some(mode), raw)
+        }
+        None => (None, None),
+    };
     let link = SpeleoDbLink {
         endpoint: fields.req("endpoint")?,
         project_id: fields.req("project")?,
         project_name: fields.req("name")?,
-        undo_mode: fields
-            .opt::<String>("undo_mode")?
-            .map(|token| tokens::parse_undo_mode(&token)),
+        undo_mode,
+        undo_mode_raw,
     };
     let preserved = preserve(fields.rest(), "the speleodb member", ctx)?;
     Ok((link, preserved))
@@ -643,8 +653,6 @@ pub(super) fn read_closure(
             ClosureStrategy::Batch
         }),
     };
-    // RS 8.1 (feature `archived-stations`): the end the closure archives,
-    // "a" or "b" (left out when it archives nothing).
     let archived = match f.opt::<String>("archived")?.as_deref() {
         None => None,
         Some("a") => Some(ClosureEnd::A),
@@ -694,6 +702,8 @@ pub(super) fn read_imports(
     for (key, list) in ["files", "lines"].into_iter().zip(&mut lists) {
         if let Some(value) = f.take(key) {
             *list = read_strings(value, "imports", Limit::ImportHashes, ctx, whole)?;
+            // Import hashes form a set. History records positions in canonical order.
+            list.sort_unstable();
         }
     }
     f.unknown_to(ctx);

@@ -211,6 +211,7 @@ pub(crate) fn same_model_but_counters(
     b: &super::super::Project,
 ) -> bool {
     let super::super::Project {
+        id,
         name,
         location,
         created_at,
@@ -229,7 +230,8 @@ pub(crate) fn same_model_but_counters(
         caches: _,
         tx: _,
     } = a;
-    *name == b.name
+    *id == b.id
+        && *name == b.name
         && *location == b.location
         && *created_at == b.created_at
         && *modified_at == b.modified_at

@@ -1,0 +1,363 @@
+//! Per-project local display-settings store under the application's local data
+//! directory.
+//!
+//! View toggles (grid, station labels, depth gradient, geometry mode, etc.) are
+//! per-machine UI preferences rather than survey data. Storing them outside the
+//! `.stalx` project file means toggling view options never rewrites or rehashes
+//! the survey file, works identically on read-only and legacy files, and never
+//! dirties Git working trees.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+use crate::persistence::stalx_v2::{read_capped, write_atomic, Fingerprint, Guard};
+
+/// Cap on one display-settings JSON file (1 MiB) so a corrupted file cannot
+/// allocate unbounded memory on open.
+const MAX_DISPLAY_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Current payload version written to per-project display-settings files.
+const STORE_VERSION: u32 = 1;
+
+/// Lookup keys for a project's local display settings: primary by `project.id`,
+/// with a canonical file path fallback for projects without an id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DisplayKeys {
+    pub(crate) by_id: Option<String>,
+    pub(crate) by_path: Option<String>,
+}
+
+impl DisplayKeys {
+    pub(crate) fn for_project(project_id: Option<&str>, path: Option<&Path>) -> Self {
+        let by_id = project_id
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("id-{}", sha256_hex_32(id.as_bytes())));
+        let by_path = path.map(|p| {
+            let normalized = canonical_path_key(p);
+            format!("path-{}", sha256_hex_32(normalized.as_encoded_bytes()))
+        });
+        Self { by_id, by_path }
+    }
+
+    /// Preferred storage key: project id when present, else canonical path.
+    pub(crate) fn primary(&self) -> Option<&str> {
+        self.by_id.as_deref().or(self.by_path.as_deref())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_id.is_none() && self.by_path.is_none()
+    }
+}
+
+/// Persistent per-project display-settings store.
+///
+/// Uses `<data_local_dir>/display-settings/<key>.json` on desktop and Android.
+/// In unit tests, defaults to an isolated per-process temp directory (or an
+/// explicit `set_dir_for_test` directory) so parallel tests never race with
+/// `app_dirs::init_for_test` or leak state across test binaries.
+#[derive(Debug, Default)]
+pub(super) struct DisplayStore {
+    dir_override: Mutex<Option<PathBuf>>,
+}
+
+#[derive(Serialize)]
+struct StoredFileOut<'a> {
+    v: u32,
+    display: BTreeMap<&'a str, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct StoredFileIn {
+    #[serde(default)]
+    display: BTreeMap<String, serde_json::Value>,
+}
+
+impl DisplayStore {
+    pub(super) fn new() -> Self {
+        Self {
+            dir_override: Mutex::new(None),
+        }
+    }
+
+    /// Override the on-disk storage directory (tests only).
+    #[cfg(test)]
+    pub(super) fn set_dir_for_test(&self, dir: Option<PathBuf>) {
+        *self
+            .dir_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = dir;
+    }
+
+    fn resolve_dir(&self) -> Option<PathBuf> {
+        if let Some(dir) = self
+            .dir_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return Some(dir);
+        }
+        #[cfg(test)]
+        {
+            static TEST_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+            let dir = TEST_DIR.get_or_init(|| {
+                std::env::temp_dir().join(format!(
+                    "stalagmight-test-display-settings-{}",
+                    std::process::id()
+                ))
+            });
+            Some(dir.clone())
+        }
+        #[cfg(not(test))]
+        {
+            crate::app_dirs::data_local_dir()
+                .map(|d| d.join("display-settings"))
+                .or_else(|| {
+                    directories::ProjectDirs::from("com", "stalagmight", "Stalagmight")
+                        .map(|d| d.data_local_dir().join("display-settings"))
+                })
+        }
+    }
+
+    /// Read display settings for `keys` without writing to disk.
+    ///
+    /// Returns `(settings, needs_seed)`:
+    /// - if stored under `by_id`: `(stored, false)`;
+    /// - if stored under `by_path`: `(stored, keys.by_id.is_some())` so the
+    ///   commit path can migrate it to `by_id`;
+    /// - otherwise: `(legacy_fallback.clone(), !legacy_fallback.is_empty())`
+    ///   so the commit path can seed the store from a legacy file's settings.
+    pub(super) fn load_with_legacy_fallback(
+        &self,
+        keys: &DisplayKeys,
+        legacy_fallback: &BTreeMap<String, String>,
+    ) -> (BTreeMap<String, String>, bool) {
+        if let Some(id_key) = keys.by_id.as_deref() {
+            if let Some(found) = self.read_key(id_key) {
+                return (found, false);
+            }
+        }
+        if let Some(path_key) = keys.by_path.as_deref() {
+            if let Some(found) = self.read_key(path_key) {
+                return (found, keys.by_id.is_some());
+            }
+        }
+        if !legacy_fallback.is_empty() {
+            return (legacy_fallback.clone(), true);
+        }
+        (BTreeMap::new(), false)
+    }
+
+    /// Load display settings for `keys`, falling back to `legacy_fallback` on
+    /// first open and seeding the store immediately.
+    #[cfg(test)]
+    pub(super) fn load_or_seed(
+        &self,
+        keys: &DisplayKeys,
+        legacy_fallback: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        let (settings, needs_seed) = self.load_with_legacy_fallback(keys, legacy_fallback);
+        if needs_seed {
+            if let Err(err) = self.save(keys, &settings) {
+                tracing::debug!(
+                    error = %err,
+                    "Could not seed display settings store"
+                );
+            }
+        }
+        settings
+    }
+
+    /// Load existing stored display settings for `keys` without seeding.
+    pub(super) fn load(&self, keys: &DisplayKeys) -> Option<BTreeMap<String, String>> {
+        if let Some(id_key) = keys.by_id.as_deref() {
+            if let Some(found) = self.read_key(id_key) {
+                return Some(found);
+            }
+        }
+        keys.by_path
+            .as_deref()
+            .and_then(|path_key| self.read_key(path_key))
+    }
+
+    /// Persist `display` under `keys.primary()`. No-op when `keys` is empty.
+    pub(super) fn save(
+        &self,
+        keys: &DisplayKeys,
+        display: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        let Some(primary) = keys.primary() else {
+            return Ok(());
+        };
+        self.write_key(primary, display)
+    }
+
+    fn read_key(&self, key: &str) -> Option<BTreeMap<String, String>> {
+        let dir = self.resolve_dir()?;
+        let path = dir.join(format!("{key}.json"));
+        let bytes = match read_capped(&path, MAX_DISPLAY_FILE_BYTES) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(err) => {
+                tracing::warn!(
+                    path = ?path,
+                    error = %err,
+                    "Ignoring unreadable display-settings file"
+                );
+                return None;
+            }
+        };
+        let parsed: StoredFileIn = match serde_json::from_slice(&bytes) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                tracing::warn!(
+                    path = ?path,
+                    error = %err,
+                    "Ignoring malformed display-settings file"
+                );
+                return None;
+            }
+        };
+        let mut out = BTreeMap::new();
+        for (k, v) in parsed.display {
+            match v {
+                serde_json::Value::String(s) => {
+                    out.insert(k, s);
+                }
+                serde_json::Value::Bool(b) => {
+                    out.insert(k, b.to_string());
+                }
+                _ => {}
+            }
+        }
+        Some(out)
+    }
+
+    fn write_key(&self, key: &str, display: &BTreeMap<String, String>) -> Result<(), String> {
+        let Some(dir) = self.resolve_dir() else {
+            tracing::debug!(
+                key,
+                "Display-settings directory unavailable; keeping view toggles in memory only"
+            );
+            return Ok(());
+        };
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            format!(
+                "could not create display-settings directory {}: {e}",
+                dir.display()
+            )
+        })?;
+        let mapped: BTreeMap<&str, serde_json::Value> = display
+            .iter()
+            .map(|(k, v)| {
+                let val = match v.as_str() {
+                    "true" => serde_json::Value::Bool(true),
+                    "false" => serde_json::Value::Bool(false),
+                    _ => serde_json::Value::String(v.clone()),
+                };
+                (k.as_str(), val)
+            })
+            .collect();
+        let mut bytes = serde_json::to_vec(&StoredFileOut {
+            v: STORE_VERSION,
+            display: mapped,
+        })
+        .map_err(|e| format!("could not encode display settings: {e}"))?;
+        bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_DISPLAY_FILE_BYTES {
+            return Err(format!(
+                "display settings payload exceeds {} bytes",
+                MAX_DISPLAY_FILE_BYTES
+            ));
+        }
+        let path = dir.join(format!("{key}.json"));
+        write_atomic(&path, &bytes, Guard::Overwrite)
+            .map(|_| ())
+            .map_err(|e| {
+                format!(
+                    "could not write display settings to {}: {e}",
+                    path.display()
+                )
+            })
+    }
+}
+
+fn canonical_path_key(path: &Path) -> std::ffi::OsString {
+    let resolved = match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => {
+            let folder = if folder.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                folder
+            };
+            folder
+                .canonicalize()
+                .unwrap_or_else(|_| folder.to_path_buf())
+                .join(name)
+        }
+        _ => path.to_path_buf(),
+    };
+    resolved.into_os_string()
+}
+
+fn sha256_hex_32(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Fingerprint::of(bytes, None).sha256;
+    let mut out = String::with_capacity(32);
+    for &byte in &digest[..16] {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "unit tests assert store invariants")]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn round_trips_on_disk_and_migrates_from_path_and_legacy() {
+        let dir = TempDir::new().unwrap();
+        let store = DisplayStore::new();
+        store.set_dir_for_test(Some(dir.path().to_path_buf()));
+
+        let project_path = dir.path().join("cave.stalx");
+        let path_only = DisplayKeys::for_project(None, Some(&project_path));
+        let mut legacy = BTreeMap::new();
+        legacy.insert("showGrid".to_string(), "true".to_string());
+        legacy.insert("gridSpacing".to_string(), "25".to_string());
+
+        // First open seeds from legacy fallback.
+        let loaded = store.load_or_seed(&path_only, &legacy);
+        assert_eq!(loaded, legacy);
+
+        // Subsequent open reads stored values even when legacy fallback is empty.
+        let loaded_again = store.load_or_seed(&path_only, &BTreeMap::new());
+        assert_eq!(loaded_again, legacy);
+
+        // Once the project has an id, path-keyed entry migrates to id-keyed entry
+        // and survives moving the file to another path.
+        let with_id = DisplayKeys::for_project(Some("proj-uuid-1"), Some(&project_path));
+        assert_eq!(store.load_or_seed(&with_id, &BTreeMap::new()), legacy);
+
+        let moved_path = dir.path().join("subdir").join("renamed.stalx");
+        let moved_keys = DisplayKeys::for_project(Some("proj-uuid-1"), Some(&moved_path));
+        assert_eq!(store.load_or_seed(&moved_keys, &BTreeMap::new()), legacy);
+    }
+
+    #[test]
+    fn corrupt_store_file_is_ignored_leniently() {
+        let dir = TempDir::new().unwrap();
+        let store = DisplayStore::new();
+        store.set_dir_for_test(Some(dir.path().to_path_buf()));
+        let keys = DisplayKeys::for_project(Some("corrupt-id"), None);
+        let file = dir.path().join(format!("{}.json", keys.primary().unwrap()));
+        std::fs::write(&file, b"{not valid json").unwrap();
+        assert!(store.load(&keys).is_none());
+    }
+}

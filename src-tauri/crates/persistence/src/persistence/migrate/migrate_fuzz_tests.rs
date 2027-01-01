@@ -936,9 +936,9 @@ fn extras_of(migrated: &Migrated) -> Extras {
         ignored_warnings: e.ignored_warnings.clone(),
         ..Extras::default()
     };
-    extras.local.display.clone_from(&e.display_settings);
     if let Some(link) = &e.speleo_link {
         extras.speleodb = Some(SpeleoDbLink {
+            undo_mode_raw: None,
             endpoint: link.endpoint.clone(),
             project_id: link.project_id.clone(),
             project_name: link.project_name.clone(),
@@ -1045,7 +1045,7 @@ fn v2_round_trip(migrated: &Migrated) -> Result<Vec<u8>, Failure> {
     ignores.sort_by(|a, b| (&a.shot, &a.code).cmp(&(&b.shot, &b.code)));
     ignores.dedup_by(|b, a| a.shot == b.shot && a.code == b.code);
     if decoded.extras.ignored_warnings != ignores
-        || decoded.extras.local.display != extras.local.display
+        || !decoded.extras.local.display.is_empty()
         || decoded.extras.speleodb != extras.speleodb
     {
         return Err(fail(

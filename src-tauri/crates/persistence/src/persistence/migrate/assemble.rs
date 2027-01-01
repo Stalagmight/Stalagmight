@@ -11,7 +11,7 @@ use crate::models::survey::{
     ClosureId, ClosureStrategy, Line, LoopClosure, Placement, Project, ZeroDatum, MAX_COORDINATE_M,
     MAX_SHOT_UUID_CHARS,
 };
-use crate::models::{LineId, StationId, MAX_LINE_ID, MAX_SECTION_ID};
+use crate::models::{GpsCoordinates, LineId, StationId, MAX_LINE_ID, MAX_SECTION_ID};
 
 use super::super::kept::{self, Before, Comments, IdentityChanges};
 use super::super::stalx_v2::normalized_date;
@@ -58,6 +58,17 @@ pub(super) enum TieOrigin {
 const MIGRATED_UUID_NAMESPACE: uuid::Uuid =
     uuid::Uuid::from_u128(0x3c5e_9a71_2d48_4f06_b1e3_77c0_5d29_a814);
 
+/// Legacy files have no project id. A separate namespace keeps repeated
+/// migrations stable and independent of shot id generation.
+fn project_id(project: &old::Project) -> String {
+    const NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x67a2_f08f_f64e_4714_a107_c99a_e9c7_a53f);
+    let created = project
+        .created_at
+        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+    let key = format!("{created}:{}:{}", project.name.len(), project.name);
+    uuid::Uuid::new_v5(&NAMESPACE, key.as_bytes()).to_string()
+}
+
 pub(super) fn build(
     legacy: &LegacySurvey,
     report: &mut MigrationReport,
@@ -78,6 +89,7 @@ pub(super) fn build(
     let mut of_slot = station_plan.of_slot;
 
     let mut project = Project::new_at(lp.name.clone(), lp.location.clone(), lp.created_at);
+    project.id = Some(project_id(lp));
     project.modified_at = lp.modified_at;
     project.settings.validation = convert::validation(&lp.validation);
     project.settings.surface_elevation = lp.surface_elevation;
@@ -91,6 +103,8 @@ pub(super) fn build(
     project
         .imported_line_hashes
         .clone_from(&lp.imported_line_hashes);
+    project.imported_file_hashes.sort_unstable();
+    project.imported_line_hashes.sort_unstable();
     project.sections = lp.sections.iter().map(convert::section).collect();
     project.stations = station_plan.stations;
     project.counters.next_station_id = station_plan.next_station_id;
@@ -106,6 +120,14 @@ pub(super) fn build(
     // 2. Lines: shots in order with their uuids (minted where the load left
     //    none usable), chains mapped through the station plan.
     let (lines, final_uuid) = build_lines(legacy, &slots, &of_slot, report)?;
+    let max_line_next = lines
+        .iter()
+        .map(|l| l.id.saturating_add(1))
+        .max()
+        .unwrap_or(0);
+    project.counters.next_line_id = max_line_next
+        .max(lp.next_line_id)
+        .min(MAX_LINE_ID.saturating_add(1));
     project.lines_mut().extend(lines);
 
     // 2b. Kept stations (plan 2026-11-23 RS 8.3): every line shows what
@@ -154,12 +176,12 @@ pub(super) fn build(
             report.datums_dropped_dangling += 1;
             continue;
         };
-        // A GPS that is not a number places nothing (0.6.0 laid its piece
-        // out from stored offsets, never from the GPS): dropped, and the
-        // piece is held where 0.6.0 showed it by the next datum or a
-        // placement.
+        // A GPS that is not finite or falls outside WGS84 / depth-reference
+        // bounds places nothing (0.6.0 laid its piece out from stored offsets,
+        // never from the GPS): dropped, and the piece is held where 0.6.0
+        // showed it by the next datum or a placement.
         let g = &datum.gps;
-        if !(g.latitude.is_finite() && g.longitude.is_finite() && g.depth_reference.is_finite()) {
+        if GpsCoordinates::validate(g.latitude, g.longitude, g.depth_reference).is_err() {
             report.datums_dropped_invalid += 1;
             continue;
         }
@@ -322,7 +344,7 @@ fn build_lines(
             }
             shots.push(shot);
         }
-        let quality = if line.quality.is_finite() {
+        let quality = if line.quality.is_finite() && line.quality > 0.0 {
             line.quality
         } else {
             report.numbers_sanitized += 1;

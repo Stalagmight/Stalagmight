@@ -5,9 +5,7 @@
 //! one way (`write.rs`), none of which a derived `Serialize` gives.
 
 use std::borrow::Cow;
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
-use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -23,9 +21,7 @@ use super::types::{Extras, History, IgnoredWarning, LocalState, Mode, PushOption
 use super::write::{
     boolean, date, float, integer, normalized_date, signed, small, string, time, Obj,
 };
-use super::{
-    ARCHIVED_STATIONS, CONVENTIONS, DEFAULT_GENERATOR, KNOWN_FEATURES, PREFIX, SOLVER, VERSION,
-};
+use super::{CONVENTIONS, DEFAULT_GENERATOR, KNOWN_FEATURES, PREFIX, SOLVER, VERSION};
 use crate::models::UndoMode;
 
 /// What an encode did beside writing the survey.
@@ -149,10 +145,10 @@ pub fn encode_validated_with_layout(
     }
     match mode {
         Mode::Normal => write_local(&mut out, &extras.local),
-        Mode::ForPush(_) => {}
-        Mode::DetachedCopy => write_local_display_only(&mut out, &extras.local.display),
+        Mode::ForPush(_) | Mode::DetachedCopy => {}
     }
     let body_start = out.len();
+    write_preserved(&mut out, &extras.preserved.top_header);
     let tail_start = write_body_records(&mut out, project)?;
     report.ignores_dropped = write_body_tail(&mut out, project, extras, &[undo, redo])?;
 
@@ -269,10 +265,7 @@ fn write_head(
     out.extend_from_slice(b",\"solver\":");
     small(out, SOLVER);
     out.extend_from_slice(b",\"requires\":");
-    // RS 8.1: every file this build writes follows the kept-stations rules
-    // and says so, whatever it holds (U-P2-12).
     let mut requires: Vec<&str> = extras.requires.iter().map(String::as_str).collect();
-    requires.push(ARCHIVED_STATIONS);
     requires.sort_unstable();
     requires.dedup();
     strings(out, requires);
@@ -306,6 +299,9 @@ fn write_head(
     out.push(b':');
     let project_start = out.len();
     let mut o = Obj::open(out);
+    if let Some(id) = &project.id {
+        string(o.key("id"), id);
+    }
     string(o.key("name"), &project.name);
     if let Some(location) = &project.location {
         string(o.key("location"), location);
@@ -326,6 +322,7 @@ fn write_head(
         o.key("station"),
         u64::from(project.counters.next_station_id),
     );
+    small(o.key("line"), u64::from(project.counters.next_line_id));
     integer(o.key("closure"), project.counters.next_closure_id, || {
         "the closure counter".to_string()
     })?;
@@ -395,39 +392,14 @@ pub(super) fn write_speleodb(
     string(o.key("endpoint"), &link.endpoint);
     string(o.key("project"), &link.project_id);
     string(o.key("name"), &link.project_name);
-    if let Some(mode) = link.undo_mode {
+    if let Some(raw) = &link.undo_mode_raw {
+        string(o.key("undo_mode"), raw);
+    } else if let Some(mode) = link.undo_mode {
         string(o.key("undo_mode"), tokens::undo_mode(mode));
     }
     o.preserved(preserved);
     o.close();
     out.extend_from_slice(b",\n");
-}
-
-fn write_local_display_only(
-    out: &mut Vec<u8>,
-    display: &std::collections::BTreeMap<String, String>,
-) {
-    if display.is_empty() {
-        return;
-    }
-    string(out, "local");
-    out.push(b':');
-    let mut o = Obj::open(out);
-    write_display_map(o.key("display"), display);
-    o.close();
-    out.extend_from_slice(b",\n");
-}
-
-fn write_display_map(out: &mut Vec<u8>, display: &std::collections::BTreeMap<String, String>) {
-    let mut d = Obj::open(out);
-    for (key, value) in display {
-        match value.as_str() {
-            "true" => boolean(d.key(key), true),
-            "false" => boolean(d.key(key), false),
-            _ => string(d.key(key), value),
-        }
-    }
-    d.close();
 }
 
 pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState) {
@@ -437,9 +409,6 @@ pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState) {
     string(out, "local");
     out.push(b':');
     let mut o = Obj::open(out);
-    if !local.display.is_empty() {
-        write_display_map(o.key("display"), &local.display);
-    }
     let sync = &local.speleodb;
     if !sync.is_empty() {
         let mut s = Obj::open(o.key("speleodb"));
@@ -584,28 +553,39 @@ fn write_body_tail(
         string(out, "imports");
         out.push(b':');
         let mut o = Obj::open(out);
-        if !project.imported_file_hashes.is_empty() {
-            strings(
-                o.key("files"),
-                project.imported_file_hashes.iter().map(String::as_str),
-            );
-        }
-        if !project.imported_line_hashes.is_empty() {
-            strings(
-                o.key("lines"),
-                project.imported_line_hashes.iter().map(String::as_str),
-            );
+        for (key, hashes) in [
+            ("files", &project.imported_file_hashes),
+            ("lines", &project.imported_line_hashes),
+        ] {
+            if hashes.is_empty() {
+                continue;
+            }
+            let mut sorted: Vec<_> = hashes.iter().collect();
+            sorted.sort_unstable();
+            let b = o.key(key);
+            b.extend_from_slice(b"[\n");
+            for (i, hash) in sorted.into_iter().enumerate() {
+                if i > 0 {
+                    b.extend_from_slice(b",\n");
+                }
+                string(b, hash);
+            }
+            b.extend_from_slice(b"\n]");
         }
         o.close();
         out.extend_from_slice(b",\n");
     }
-    for (key, value) in &extras.preserved.top {
+    write_preserved(out, &extras.preserved.top_body);
+    Ok(dropped)
+}
+
+fn write_preserved(out: &mut Vec<u8>, members: &[(String, RawJson)]) {
+    for (key, value) in members {
         string(out, key);
         out.push(b':');
         out.extend_from_slice(value.as_str().as_bytes());
         out.extend_from_slice(b",\n");
     }
-    Ok(dropped)
 }
 
 /// The ignores the file holds: those naming a shot of the project or one
@@ -670,9 +650,6 @@ fn write_station(out: &mut Vec<u8>, station: &Station) {
             string(o.key("external"), external);
         }
         if !station.archived.is_empty() {
-            // RS 8.1 (feature `archived-stations`): each record an object
-            // `{id, name, comment?, external?, into?, lines?}`; `into` is
-            // the record it was archived under (RS-FX4).
             let b = o.key("archived");
             b.push(b'[');
             for (i, record) in station.archived.iter().enumerate() {
@@ -715,18 +692,19 @@ fn write_lines(out: &mut Vec<u8>, project: &Project) -> Result<(), EncodeError> 
     if project.lines().is_empty() {
         return Ok(());
     }
+    let credits = write_credits(out, project)?;
     string(out, "lines");
     out.extend_from_slice(b":[\n");
     for (i, line) in project.lines().iter().enumerate() {
         if i > 0 {
             out.extend_from_slice(b",\n");
         }
-        let credits = line_credit(line);
-        write_line_header(out, line, credits.shared.as_deref())?;
+        let shared = credits.line_default(line);
+        write_line_header(out, line, shared)?;
         for (index, shot) in line.shots.iter().enumerate() {
             out.extend_from_slice(b",\n");
-            let credit_differs = credits.shot_differs(index);
-            write_shot(out, line, index, shot, credit_differs)?;
+            let credit = credits.index(shot);
+            write_shot(out, line, index, shot, credit, shared)?;
         }
     }
     out.extend_from_slice(b"\n],\n");
@@ -736,7 +714,7 @@ fn write_lines(out: &mut Vec<u8>, project: &Project) -> Result<(), EncodeError> 
 fn write_line_header(
     out: &mut Vec<u8>,
     line: &Line,
-    shared: Option<&SurveyCredit>,
+    shared: Option<u64>,
 ) -> Result<(), EncodeError> {
     let mut o = Obj::open(out);
     small(o.key("id"), u64::from(line.id));
@@ -745,8 +723,8 @@ fn write_line_header(
     }
     string(o.key("color"), &line.color);
     string(o.key("direction"), tokens::direction(line.direction));
-    float(o.key("quality"), line.quality, || {
-        format!("quality of line {}", line.id)
+    float(o.key("sigma_scale"), line.quality, || {
+        format!("sigma_scale of line {}", line.id)
     })?;
     if let Some(section) = line.section_id {
         small(o.key("section"), u64::from(section));
@@ -765,7 +743,7 @@ fn write_line_header(
         date(o.key("date"), day);
     }
     if let Some(credit) = shared {
-        write_credit(o.key("credit"), credit);
+        small(o.key("credit"), credit);
     }
     small(o.key("start"), u64::from(line.start));
     if !line.hand_moves.is_empty() {
@@ -796,7 +774,8 @@ fn write_shot(
     line: &Line,
     index: usize,
     shot: &Shot,
-    credit_differs: bool,
+    credit: Option<u64>,
+    shared: Option<u64>,
 ) -> Result<(), EncodeError> {
     let at = |field: &str| format!("{field} of shot {index} of line {}", line.id);
     out.push(b'[');
@@ -822,7 +801,7 @@ fn write_shot(
             None => out.extend_from_slice(b"null"),
         }
     }
-    let own = shot.credit.as_deref();
+    let credit_differs = credit != shared;
     if tokens::kind(shot.kind).is_some()
         || shot.pitch_in.is_some()
         || shot.pitch_out.is_some()
@@ -852,8 +831,8 @@ fn write_shot(
             string(o.key("comment"), comment);
         }
         if credit_differs {
-            match own {
-                Some(credit) => write_credit(o.key("credit"), credit),
+            match credit {
+                Some(credit) => small(o.key("credit"), credit),
                 None => o.key("credit").extend_from_slice(b"null"),
             }
         }
@@ -863,22 +842,61 @@ fn write_shot(
     Ok(())
 }
 
-/// The credit most of the line's shots carry, as written (absence counts as
-/// a value); a tie goes to the one that comes first. Written once in the line
-/// header, so a row writes a credit only where it differs.
-pub(super) struct LineCredits<'a> {
-    pub(super) shared: Option<Cow<'a, SurveyCredit>>,
-    /// Per shot: its credit is not the header's (`None` when every shot matches
-    /// the header, avoiding per-line heap allocations for creditless lines).
-    differs: Option<Vec<bool>>,
+/// All shot credits stay alive for the entire write. Reusing an allocation
+/// only requires a pointer lookup, even for a large team shared across lines.
+#[derive(Default)]
+struct CreditIndex(HashMap<*const SurveyCredit, u64>);
+
+impl CreditIndex {
+    fn index(&self, shot: &Shot) -> Option<u64> {
+        shot.credit.as_ref().map(|c| self.0[&Arc::as_ptr(c)])
+    }
+
+    /// Absence counts as a value. Break ties by the first shot carrying it.
+    fn line_default(&self, line: &Line) -> Option<u64> {
+        let first = self.index(line.shots.first()?);
+        if line.shots.iter().all(|shot| self.index(shot) == first) {
+            return first;
+        }
+        let mut counts = HashMap::new();
+        for (i, shot) in line.shots.iter().enumerate() {
+            let entry = counts
+                .entry(self.index(shot))
+                .or_insert((0usize, std::cmp::Reverse(i)));
+            entry.0 += 1;
+        }
+        counts
+            .into_iter()
+            .max_by_key(|(_, rank)| *rank)
+            .and_then(|(id, _)| id)
+    }
 }
 
-impl LineCredits<'_> {
-    fn shot_differs(&self, index: usize) -> bool {
-        self.differs
-            .as_ref()
-            .is_some_and(|flags| flags.get(index).copied().unwrap_or(true))
+/// Assign indices before choosing line defaults so a later, more common
+/// team cannot displace the team on the first shot.
+fn write_credits(out: &mut Vec<u8>, project: &Project) -> Result<CreditIndex, EncodeError> {
+    let mut index = CreditIndex::default();
+    let mut values = HashMap::new();
+    let mut ordered = Vec::new();
+    for credit in project
+        .lines()
+        .iter()
+        .flat_map(|line| &line.shots)
+        .filter_map(|s| s.credit.as_ref())
+    {
+        index.0.entry(Arc::as_ptr(credit)).or_insert_with(|| {
+            *values.entry(written_credit(credit)).or_insert_with(|| {
+                let id = ordered.len() as u64;
+                ordered.push(credit.as_ref());
+                id
+            })
+        });
     }
+    records_iter(out, "credits", ordered, |out, credit| {
+        write_credit(out, credit);
+        Ok(())
+    })?;
+    Ok(index)
 }
 
 /// A credit as the file holds it: its date clamped like every date. Borrowed
@@ -890,97 +908,6 @@ fn written_credit(credit: &SurveyCredit) -> Cow<'_, SurveyCredit> {
             ..credit.clone()
         }),
         _ => Cow::Borrowed(credit),
-    }
-}
-
-/// Group the shots of `line` by credit as written, in one pass. Shots that
-/// share an allocation are grouped by pointer (the decoder shares one
-/// allocation per distinct credit, so this is the usual case); a new
-/// allocation is hashed once and compared by value only with the groups of
-/// its hash bucket. A save therefore costs one look at each credit's people,
-/// not one per shot.
-pub(super) fn line_credit(line: &Line) -> LineCredits<'_> {
-    // OPT-13: zero-allocation fast path when all shots on a line have no
-    // credit or share the exact same `Arc<SurveyCredit>` pointer (true on
-    // >95% of real cave survey lines).
-    if line.shots.is_empty() {
-        return LineCredits {
-            shared: None,
-            differs: None,
-        };
-    }
-    match &line.shots[0].credit {
-        None => {
-            if line.shots[1..].iter().all(|s| s.credit.is_none()) {
-                return LineCredits {
-                    shared: None,
-                    differs: None,
-                };
-            }
-        }
-        Some(first) => {
-            let ptr = Arc::as_ptr(first);
-            if line.shots[1..]
-                .iter()
-                .all(|s| s.credit.as_ref().is_some_and(|c| Arc::as_ptr(c) == ptr))
-            {
-                return LineCredits {
-                    shared: Some(written_credit(first)),
-                    differs: None,
-                };
-            }
-        }
-    }
-    let mut by_pointer: HashMap<*const SurveyCredit, usize> = HashMap::new();
-    let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
-    // (credit as written, count, first shot index)
-    let mut groups: Vec<(Option<Cow<'_, SurveyCredit>>, usize, usize)> = Vec::new();
-    let mut none_group = None;
-    let mut shot_group = Vec::with_capacity(line.shots.len());
-    for (index, shot) in line.shots.iter().enumerate() {
-        let group = match &shot.credit {
-            None => *none_group.get_or_insert_with(|| {
-                groups.push((None, 0, index));
-                groups.len() - 1
-            }),
-            Some(shared) => {
-                let pointer = Arc::as_ptr(shared);
-                if let Some(&group) = by_pointer.get(&pointer) {
-                    group
-                } else {
-                    let written = written_credit(shared);
-                    let mut hasher = DefaultHasher::new();
-                    written.hash(&mut hasher);
-                    let bucket = buckets.entry(hasher.finish()).or_default();
-                    let found = bucket
-                        .iter()
-                        .copied()
-                        .find(|&g| groups[g].0.as_deref() == Some(&*written));
-                    let group = if let Some(g) = found {
-                        g
-                    } else {
-                        groups.push((Some(written), 0, index));
-                        bucket.push(groups.len() - 1);
-                        groups.len() - 1
-                    };
-                    by_pointer.insert(pointer, group);
-                    group
-                }
-            }
-        };
-        groups[group].1 += 1;
-        shot_group.push(group);
-    }
-    let header = groups
-        .iter()
-        .enumerate()
-        .max_by(|(_, (_, ca, ia)), (_, (_, cb, ib))| ca.cmp(cb).then(ib.cmp(ia)))
-        .map(|(g, _)| g);
-    let differs =
-        (groups.len() > 1).then(|| shot_group.iter().map(|&g| Some(g) != header).collect());
-    LineCredits {
-        shared: header.and_then(|g| groups.swap_remove(g).0),
-        differs,
     }
 }
 

@@ -121,11 +121,7 @@ fn string_lists_are_counted_as_they_arrive() {
             ..
         })
     ));
-    let requires = base.replacen(
-        REQUIRES,
-        &format!("\"requires\":[\"archived-stations\",{}]", many(500)),
-        1,
-    );
+    let requires = base.replacen(REQUIRES, &format!("\"requires\":[{}]", many(500)), 1);
     let mut options = DecodeOptions::default();
     options.limits.preserved = 100;
     assert!(matches!(
@@ -236,8 +232,8 @@ fn archived_ids_and_counters_stay_in_range() {
 }
 
 /// `text` (a file this build wrote) with every station row renamed by
-/// `name` (its Station ID to its new name), and, with `earlier`, without the
-/// kept-stations feature, as an earlier build of version 2 wrote it.
+/// `name` (its Station ID to its new name), with a legacy aliases
+/// field on the first station when testing the upgrade.
 fn rewritten(text: &str, earlier: bool, name: impl Fn(u64) -> String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_stations = false;
@@ -253,17 +249,19 @@ fn rewritten(text: &str, earlier: bool, name: impl Fn(u64) -> String) -> String 
             } else {
                 ""
             };
+            let extras = if earlier && id == 0 {
+                ",{\"aliases\":[]}"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "[{id},{}]{comma}",
+                "[{id},{}{extras}]{comma}",
                 serde_json::to_string(&name(id)).unwrap()
             );
             continue;
         }
         out.push_str(row);
-    }
-    if earlier {
-        out = out.replacen(REQUIRES, "\"requires\":[]", 1);
     }
     out
 }
@@ -346,8 +344,7 @@ fn an_earlier_file_with_a_long_line_of_one_name_is_lettered_in_linear_time() {
 /// from that station of line 0 to a station of its own. `name` names every
 /// station, `record` gives a station of line 0 a record naming line 0 (with
 /// its name), and `closures` ties stations of line 0, each optionally
-/// archiving its end `"a"` or `"b"`. With `earlier`, the file does not list
-/// the kept-stations feature, as an earlier build of version 2 wrote it.
+/// archiving its end `"a"` or `"b"`. With `earlier`, use per-line aliases.
 struct Crafted<'a> {
     shots: u64,
     sides: &'a [u64],
@@ -359,11 +356,6 @@ struct Crafted<'a> {
 
 impl Crafted<'_> {
     fn text(&self) -> String {
-        let requires = if self.earlier {
-            "\"requires\":[]"
-        } else {
-            REQUIRES
-        };
         let sides = self.sides.len() as u64;
         let side_station = |k: u64| self.shots + 1 + k;
         let mut next = self.shots + 1 + sides;
@@ -374,16 +366,21 @@ impl Crafted<'_> {
             match (id <= self.shots).then(|| (self.record)(id)).flatten() {
                 Some(record) => {
                     let record = serde_json::to_string(&record).unwrap();
-                    rows.push(format!(
-                        "[{id},{name},{{\"archived\":[{{\"id\":{next},\"name\":{record},\"lines\":[0]}}]}}]"
-                    ));
+                    rows.push(if self.earlier {
+                        format!("[{id},{name},{{\"aliases\":[[{next},{record},0]]}}]")
+                    } else {
+                        format!("[{id},{name},{{\"archived\":[{{\"id\":{next},\"name\":{record},\"lines\":[0]}}]}}]")
+                    });
                     next += 1;
+                }
+                None if self.earlier && id == 0 => {
+                    rows.push(format!("[{id},{name},{{\"aliases\":[]}}]"));
                 }
                 None => rows.push(format!("[{id},{name}]")),
             }
         }
         let mut t = format!(
-            "{{\"format\":\"stalx\",\"version\":2,\"solver\":1,{requires},\n\
+            "{{\"format\":\"stalx\",\"version\":2,\"solver\":1,{REQUIRES},\n\
              \"conventions\":{{\"length\":\"m\",\"angles\":\"deg\",\"azimuth\":\"cw-from-north\",\
              \"inclination\":\"+down\",\"depth\":\"+down\",\"local\":\"enu-m\",\"gps\":\"wgs84-deg\",\
              \"temperature\":\"degC\"}},\n\
@@ -562,25 +559,20 @@ fn a_decode_deadline_stops_between_phases() {
 #[test]
 fn alias_rows_count_like_records_against_the_archived_cap() {
     let record = |id: u64| (1..=2).contains(&id).then(|| format!("r{id}"));
-    let records = Crafted {
-        shots: 3,
-        sides: &[],
-        name: &own_name,
-        record: &record,
-        closures: &[],
-        earlier: true,
-    }
-    .text();
-    let aliases = records
-        .replace(
-            "{\"archived\":[{\"id\":4,\"name\":\"r1\",\"lines\":[0]}]}",
-            "{\"aliases\":[[4,\"r1\",0]]}",
-        )
-        .replace(
-            "{\"archived\":[{\"id\":5,\"name\":\"r2\",\"lines\":[0]}]}",
-            "{\"aliases\":[[5,\"r2\",0]]}",
-        );
-    assert_eq!(aliases.matches("\"aliases\"").count(), 2, "{aliases}");
+    let build = |earlier| {
+        Crafted {
+            shots: 3,
+            sides: &[1, 2],
+            name: &own_name,
+            record: &record,
+            closures: &[],
+            earlier,
+        }
+        .text()
+    };
+    let records = build(false);
+    let aliases = build(true);
+    assert_eq!(aliases.matches("\"aliases\":[[").count(), 2, "{aliases}");
     let mut options = DecodeOptions::default();
     for text in [&records, &aliases] {
         options.limits.archived = 4;
@@ -632,7 +624,7 @@ fn record_lines_are_counted_as_they_arrive() {
     ));
 }
 
-/// An earlier version 2 file (no kept-stations feature) whose station 0 is a
+/// A file with legacy aliases whose station 0 is a
 /// hub: line 0 runs one shot from it, and each of `sides` more lines starts
 /// there, runs one shot to a station of its own, and knew the hub by a U1
 /// alias of its own (`a{k}`, naming line k); after those the hub holds
@@ -646,7 +638,7 @@ fn hub_text(sides: u64, history: u64) -> String {
          \"temperature\":\"degC\"}},\n\
          \"project\":{{\"name\":\"x\",\"created\":\"2025-01-01T00:00:00Z\",\
          \"modified\":\"2025-01-01T00:00:00Z\"}},\n\
-         \"counters\":{{\"station\":{total_next},\"closure\":0,\"section\":0}},\n\
+         \"counters\":{{\"station\":{total_next},\"closure\":1,\"section\":0}},\n\
          \"stations\":[\n[0,\"0\",{{\"aliases\":["
     );
     let mut next = sides + 2;
@@ -812,7 +804,7 @@ fn records_naming_one_line(records: u64) -> String {
          \"temperature\":\"degC\"}},\n\
          \"project\":{{\"name\":\"x\",\"created\":\"2025-01-01T00:00:00Z\",\
          \"modified\":\"2025-01-01T00:00:00Z\"}},\n\
-         \"counters\":{{\"station\":{},\"closure\":0,\"section\":0}},\n\
+         \"counters\":{{\"station\":{},\"closure\":1,\"section\":0}},\n\
          \"stations\":[\n[0,\"0\",{{\"archived\":[",
         10 + records
     );

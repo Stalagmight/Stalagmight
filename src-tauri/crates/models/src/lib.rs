@@ -45,6 +45,7 @@ pub mod station;
 pub mod station_naming;
 #[cfg(test)]
 mod station_naming_tests;
+pub mod stored_time;
 pub mod survey;
 pub mod undo_mode;
 pub mod warning;
@@ -77,5 +78,6 @@ pub use shot_uuid::*;
 pub use speleo_link::*;
 pub use station::ClosureStrategy;
 pub use station::*;
+pub use stored_time::{normalized_date, normalized_time};
 pub use undo_mode::*;
 pub use warning::*;

@@ -664,6 +664,7 @@ pub fn legacy_header_with(
     let speleodb = match conn
         .query_row(link_sql, [], |row| {
             Ok(SpeleoDbLink {
+                undo_mode_raw: None,
                 endpoint: row.get(0)?,
                 project_id: row.get(1)?,
                 project_name: row.get(2)?,
@@ -700,6 +701,7 @@ pub fn legacy_header_with(
         generator: None,
         summary: Some(summary),
         project: Some(ProjectInfo {
+            id: None,
             name,
             location,
             created: time(&created),

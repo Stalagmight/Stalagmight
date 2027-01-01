@@ -398,11 +398,7 @@ fn every_kept_station_command_is_refused_while_editing_is_blocked() {
     // A file a newer build wrote (an unknown required feature).
     let opened = open(&q);
     let text = std::fs::read_to_string(&opened.path).unwrap();
-    let patched = text.replacen(
-        "\"requires\":[\"archived-stations\"]",
-        "\"requires\":[\"archived-stations\",\"x-from-the-future\"]",
-        1,
-    );
+    let patched = text.replacen("\"requires\":[]", "\"requires\":[\"x-from-the-future\"]", 1);
     assert_ne!(patched, text);
     std::fs::write(&opened.path, patched.as_bytes()).unwrap();
     let state = AppState::new().unwrap();

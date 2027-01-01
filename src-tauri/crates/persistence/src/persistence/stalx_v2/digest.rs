@@ -11,12 +11,10 @@
 //!
 //! What it covers: every member an upload carries that is survey content,
 //! hashed from the bytes as written (canonical form, `docs/file-format.md`
-//! section 8): `requires`, `conventions`, `project` without `modified`,
-//! `settings`, `speleodb` without `endpoint` and `name`, the body members
-//! (`sections` through `imports`) and any unknown top-level member. The
-//! kept-stations content (plan 2026-11-23, RS) is in these: the
-//! `archived-stations` feature in `requires`, the archived records in
-//! `stations` and a loop closure's archived end in `closures`.
+//! section 8): `requires`, `conventions`, `project` without `id` and
+//! `modified`, `settings`, `speleodb` without `endpoint` and `name`, the body
+//! members (`sections` through `imports`) and any unknown top-level member. This
+//! covers the credit dictionary, archived stations and archived closure ends.
 //! Left out: `format`, `version`, `solver` and `generator` (which build wrote
 //! it), `summary` (derived from the body), `local` (per machine), `history`
 //! (cut per push), `end`, `counters` (the next ids to hand out: allocation
@@ -62,7 +60,7 @@ const NOT_SURVEY: [&str; 9] = [
 
 /// Keys left out of a member that is otherwise survey content.
 const LEFT_OUT: [(&str, &[&str]); 2] = [
-    ("project", &["modified"]),
+    ("project", &["id", "modified"]),
     ("speleodb", &["endpoint", "name"]),
 ];
 

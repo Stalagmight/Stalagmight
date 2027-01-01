@@ -875,15 +875,28 @@ fn save_and_reopen(state: &AppState, path: &Path) -> Result<AppState, Fail> {
     Ok(reopened)
 }
 
-/// A display toggle (and, on a linked project, a sync-state change) is
-/// durable at once and rewrites only `local`; the next save still passes the
-/// guard.
+/// A display toggle persists in app data without touching `.stalx` (and, on a
+/// linked project, a sync-state change rewrites only `local`); the next save
+/// still passes the guard.
 fn display_toggle(state: &AppState, path: &Path, rng: &mut Rng) -> Result<(), Fail> {
     let before = read(path)?;
     let key = format!("zz.view{}", rng.below(3));
+    let val = if rng.chance(0.5) { "true" } else { "false" };
     state
-        .save_display_setting(&key, if rng.chance(0.5) { "true" } else { "false" })
+        .save_display_setting(&key, val)
         .map_err(|e| format!("display toggle: {e}"))?;
+    let after_toggle = read(path)?;
+    check(after_toggle == before, || {
+        "a display toggle modified the .stalx file".to_string()
+    })?;
+    check(
+        state
+            .get_display_setting(&key)
+            .map_err(|e| e.to_string())?
+            .as_deref()
+            == Some(val),
+        || "the display toggle is not readable in memory".to_string(),
+    )?;
     if state.speleo_link().is_some() && rng.chance(0.5) {
         // A SpeleoDB sync-state change is local-only too (plan 6.5 mode 4).
         let verified = Utc::now().to_rfc3339();
@@ -901,17 +914,13 @@ fn display_toggle(state: &AppState, path: &Path, rng: &mut Rng) -> Result<(), Fa
         let (a, b) = (survey_members(&after), survey_members(&before));
         check(a == b, || {
             format!(
-                "a display toggle rewrote a survey member, {}",
+                "a local rewrite touched a survey member, {}",
                 diff_at(a.as_bytes(), b.as_bytes())
             )
         })?;
-        let file = decode(&after, &DecodeOptions::default()).map_err(|e| e.to_string())?;
-        check(file.extras.local.display.contains_key(&key), || {
-            "the display toggle is not on disk".to_string()
-        })?;
     } else {
         check(after == before, || {
-            "a display toggle wrote a legacy file".to_string()
+            "a local-only change wrote a legacy file".to_string()
         })?;
     }
     Ok(())
@@ -1037,6 +1046,7 @@ fn walk_survey(seed: u64, steps: usize) -> Project {
 fn linked_extras() -> Extras {
     Extras {
         speleodb: Some(stalx_v2::SpeleoDbLink {
+            undo_mode_raw: None,
             endpoint: "https://speleodb.example".to_string(),
             project_id: "0f6c1d2e-3b4a-4c5d-8e9f-a0b1c2d3e4f5".to_string(),
             project_name: "Synthetic".to_string(),
@@ -1410,11 +1420,7 @@ fn read_only_files_are_never_written() {
         let text =
             String::from_utf8(encode(&p, &Extras::default(), Mode::Normal).unwrap_or_default())
                 .unwrap_or_default();
-        let text = text.replacen(
-            "\"requires\":[\"archived-stations\"]",
-            "\"requires\":[\"archived-stations\",\"zz-future\"]",
-            1,
-        );
+        let text = text.replacen("\"requires\":[]", "\"requires\":[\"zz-future\"]", 1);
         std::fs::write(&path, &text).unwrap_or_else(|e| panic!("{e}"));
         let original = survey_members(text.as_bytes());
         let mut state = open(&path).unwrap_or_else(|e| panic!("seed {seed}: {e}"));

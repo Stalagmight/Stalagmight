@@ -14,6 +14,7 @@ use crate::models::UndoMode;
 fn linked(seed: u64) -> (crate::models::survey::Project, Extras) {
     let (p, mut extras) = generate(seed, SMALL);
     extras.speleodb = Some(SpeleoDbLink {
+        undo_mode_raw: None,
         endpoint: "https://speleodb.example".to_string(),
         project_id: "1234".to_string(),
         project_name: "Shared".to_string(),
@@ -150,12 +151,13 @@ fn a_detached_copy_sheds_the_link() {
     let (bytes, report) = encode_with_report(&p, &extras, Mode::DetachedCopy).unwrap();
     let text = text_of(&bytes);
     assert!(!text.contains("\n\"speleodb\":"));
+    assert!(!text.contains("\n\"local\":"));
     assert!(!text.contains("\"base\""));
     assert_eq!(report.history.inherited_cut, 3);
     let decoded = decode(&bytes, &DecodeOptions::default()).unwrap();
     assert!(decoded.extras.speleodb.is_none());
-    assert!(decoded.extras.local.speleodb.is_empty());
-    assert_eq!(decoded.extras.local.display, extras.local.display);
+    assert!(decoded.extras.local.is_empty());
+    assert!(decoded.extras.local.display.is_empty());
     assert_eq!(
         decoded.extras.history.undo,
         extras.history.undo[3..].to_vec()
@@ -213,8 +215,7 @@ fn renaming_a_closed_file_changes_two_lines() {
         .count();
     assert_eq!(changed, 2);
     // Refused on an unknown required feature.
-    let future =
-        text_of(&bytes).replacen(REQUIRES, "\"requires\":[\"archived-stations\",\"zz\"]", 1);
+    let future = text_of(&bytes).replacen(REQUIRES, "\"requires\":[\"zz\"]", 1);
     assert!(matches!(
         rename_project(future.as_bytes(), "x"),
         Err(EncodeError::UnknownFeature { .. })
@@ -267,13 +268,49 @@ fn a_push_honours_the_stored_watermark_and_undo_mode() {
 fn rename_refuses_a_malformed_requires_list() {
     let (p, extras) = generate(11, SMALL);
     let bytes = encode(&p, &extras, Mode::Normal).unwrap();
-    let malformed = text_of(&bytes).replacen(
-        REQUIRES,
-        "\"requires\":[\"archived-stations\",\"future\",1]",
-        1,
-    );
+    let malformed = text_of(&bytes).replacen(REQUIRES, "\"requires\":[\"future\",1]", 1);
     assert!(matches!(
         rename_project(malformed.as_bytes(), "x"),
         Err(EncodeError::Original(_))
     ));
+}
+
+#[test]
+fn undo_modes_are_exact_and_unknown_tokens_survive_rewrites_without_enabling_pushes() {
+    let (project, extras) = linked(11);
+    let bytes = encode(&project, &extras, Mode::Normal).unwrap();
+    let base = text_of(&bytes);
+    for token in ["Full", " full ", "", "future"] {
+        let text = base.replace(
+            r#""undo_mode":"full""#,
+            &format!(r#""undo_mode":"{token}""#),
+        );
+        let decoded = decode(text.as_bytes(), &DecodeOptions::default()).unwrap();
+        let link = decoded.extras.speleodb.as_ref().unwrap();
+        assert_eq!(link.undo_mode, Some(UndoMode::Disabled));
+        assert_eq!(link.undo_mode_raw.as_deref(), Some(token));
+        assert_eq!(probe_bytes(text.as_bytes()).speleodb.as_ref(), Some(link));
+        assert_eq!(
+            encode(&decoded.project, &decoded.extras, Mode::Normal).unwrap(),
+            text.as_bytes()
+        );
+        assert_eq!(
+            rewrite_local(text.as_bytes(), &decoded.extras).unwrap(),
+            text.as_bytes()
+        );
+        let push = Mode::ForPush(PushOptions {
+            keep_undo: true,
+            ..PushOptions::default()
+        });
+        let pushed = encode(&decoded.project, &decoded.extras, push).unwrap();
+        assert!(!text_of(&pushed).contains("\"history\":"));
+        assert_eq!(probe_bytes(&pushed).speleodb.as_ref(), Some(link));
+    }
+    for value in ["true", "1", "null", "{}"] {
+        let text = base.replace(r#""undo_mode":"full""#, &format!(r#""undo_mode":{value}"#));
+        let header = probe_bytes(text.as_bytes());
+        assert!(!header.complete);
+        assert!(header.speleodb.is_none() && header.project.is_none());
+        assert!(decode(text.as_bytes(), &DecodeOptions::default()).is_err());
+    }
 }

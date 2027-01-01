@@ -12,7 +12,7 @@ use serde_json::value::RawValue;
 use super::atomic::{write_atomic_slices, Fingerprint, Guard, WriteError};
 use super::encode::{write_history, write_local, write_speleodb, EncodedLayout};
 use super::error::{DecodeError, EncodeError};
-use super::local::{complete_v2, replace_keys, top_members, BODY_KEYS, KNOWN_TOP_KEYS};
+use super::local::{body_members, complete_v2, replace_keys, top_members};
 use super::scan::Member;
 use super::summary::SUMMARY_KEYS;
 use super::types::Extras;
@@ -143,15 +143,8 @@ impl CachedV2 {
         let speleodb_local = SliceRef::from_vec(sl_buf);
 
         let mut body = Vec::new();
-        for key in BODY_KEYS {
-            if let Some(raw) = find(&top, key) {
-                push_member_slice(&mut body, &bytes, text, key, raw);
-            }
-        }
-        for (key, raw) in &top {
-            if !KNOWN_TOP_KEYS.contains(&key.as_ref()) {
-                push_member_slice(&mut body, &bytes, text, key.as_ref(), raw);
-            }
+        for (key, raw) in body_members(&top) {
+            push_member_slice(&mut body, &bytes, text, key, raw);
         }
 
         let history = find(&top, "history").map(|raw| {
@@ -605,6 +598,7 @@ mod tests {
                 .display
                 .insert("gridSpacing".to_string(), "25".to_string());
             extras.speleodb = Some(SpeleoDbLink {
+                undo_mode_raw: None,
                 endpoint: "https://example.invalid".to_string(),
                 project_id: "11111111-2222-4333-8444-555555555555".to_string(),
                 project_name: "Demo".to_string(),
@@ -695,11 +689,7 @@ mod tests {
     fn cached_v2_refuses_rename_with_unknown_required_feature() {
         let (project, extras) = generate(7, SMALL);
         let text = String::from_utf8(encode(&project, &extras, Mode::Normal).unwrap()).unwrap();
-        let future = text.replacen(
-            "\"requires\":[\"archived-stations\"]",
-            "\"requires\":[\"archived-stations\",\"x-future-feature\"]",
-            1,
-        );
+        let future = text.replacen("\"requires\":[]", "\"requires\":[\"x-future-feature\"]", 1);
         let parsed = CachedV2::parse(Arc::from(future.as_bytes())).unwrap();
         assert!(matches!(
             parsed.with_renamed_project("Nope"),

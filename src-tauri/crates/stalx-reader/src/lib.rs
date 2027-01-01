@@ -8,12 +8,8 @@
 //! - a JSON `.stalx` (format version 2, `{"format":"stalx","version":...`;
 //!   whitespace between those tokens is tolerated) is decoded by the app's own
 //!   decoder, which checks the format, version, conventions and the survey's
-//!   invariants. Its `archived-stations` feature (kept stations: a junction
-//!   shows one station on every line, the others archived in it, each under
-//!   the station it was archived with, and a loop closure may show one end
-//!   as the other) is known; a version 2 file
-//!   without it, which an earlier build of version 2 wrote, is upgraded as the
-//!   app upgrades it when it opens it (`docs/file-format.md` section 12);
+//!   invariants. Kept and archived stations are part of version 2.
+//!   Files with legacy station aliases receive the same upgrade as in the app.
 //! - an SQLite `.stalx` (the format before version 2) is opened by the frozen
 //!   copy of the 0.6.0 app's reader and load pipeline (integrity check, the
 //!   forward schema migrations, foreign-key check, the load's heals), then
@@ -622,15 +618,15 @@ fn check_counts(counts: &LoadedCounts, limits: CountLimits) -> Result<(), ReadEr
 }
 
 /// Refuse a zero datum no survey can have, before any geometry uses it.
-/// `datums` yields `(latitude, longitude, where)`; `where` names it in the
-/// error.
-fn validate_datums(datums: impl IntoIterator<Item = (f64, f64, String)>) -> Result<(), ReadError> {
-    for (lat, lon, at) in datums {
-        // A range never contains NaN or an infinity, so this also refuses those.
-        if !((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)) {
+/// `datums` yields `(latitude, longitude, depth_reference, where)`.
+fn validate_datums(
+    datums: impl IntoIterator<Item = (f64, f64, f64, String)>,
+) -> Result<(), ReadError> {
+    for (lat, lon, depth, at) in datums {
+        if stalagmight_models::GpsCoordinates::validate(lat, lon, depth).is_err() {
             return Err(ReadError::invalid(
                 InvalidKind::InvalidValue,
-                format!("zero datum on {at}: latitude/longitude out of range"),
+                format!("zero datum on {at}: GPS coordinates out of range"),
             ));
         }
     }

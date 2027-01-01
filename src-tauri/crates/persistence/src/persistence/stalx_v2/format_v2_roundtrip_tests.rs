@@ -39,9 +39,7 @@ fn an_empty_project_round_trips() {
     let p = Project::new_at("Empty", None, Utc.timestamp_opt(0, 0).single().unwrap());
     let bytes = assert_round_trip(&p, &Extras::default());
     let text = text_of(&bytes);
-    assert!(text.starts_with(
-        "{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[\"archived-stations\"],\n"
-    ));
+    assert!(text.starts_with("{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[],\n"));
     assert!(text.ends_with(",\n\"end\":true}\n"));
     assert!(!text.contains("\"lines\":["), "empty members are omitted");
     assert!(!text.contains("\"history\""), "empty members are omitted");
@@ -350,10 +348,158 @@ fn credit_dates_are_clamped_into_four_digit_years() {
     let bytes = encode(&p, &Extras::default(), Mode::Normal).unwrap();
     let text = text_of(&bytes);
     assert!(text.contains("\"date\":\"9999-12-31\""), "{text}");
-    assert!(text.contains("\"date\":\"0001-01-01\""), "{text}");
+    assert_eq!(text.matches("\"date\":\"0001-01-01\"").count(), 1, "{text}");
     let decoded = decode(&bytes, &DecodeOptions::default()).unwrap();
     assert_eq!(
         encode(&decoded.project, &decoded.extras, Mode::Normal).unwrap(),
         bytes
     );
+}
+
+#[test]
+fn explicit_project_identity_and_line_counter_survive_resave() {
+    let (mut project, extras) = super::format_v2_doc_tests::example();
+    project.counters.next_line_id = 81;
+    let bytes = assert_round_trip(&project, &extras);
+    let text = text_of(&bytes);
+    assert!(text.contains(r#""project":{"id":""#));
+    assert!(text.contains(r#""counters":{"station":8,"line":81,"closure":2,"section":1}"#));
+    assert_eq!(probe_bytes(&bytes).project.unwrap().id, project.id);
+    let omitted = text.replace(r#","line":81"#, "");
+    let decoded = decode(omitted.as_bytes(), &DecodeOptions::default()).unwrap();
+    assert_eq!(decoded.project.counters.next_line_id, 3);
+
+    let project = Project::new_at("No id", None, project.created_at);
+    let bytes = assert_round_trip(&project, &Extras::default());
+    assert!(text_of(&bytes).contains(r#""project":{"name":"No id""#));
+    assert!(probe_bytes(&bytes).project.unwrap().id.is_none());
+}
+
+#[test]
+fn import_hashes_are_sorted_one_per_line_without_changing_the_project() {
+    let mut p = Project::new("Imports", None);
+    p.imported_file_hashes = vec!["h2".into(), "h1".into()];
+    p.imported_line_hashes = vec!["l2".into(), "l1".into()];
+    let bytes = encode(&p, &Extras::default(), Mode::Normal).unwrap();
+    assert!(text_of(&bytes).contains(
+        "\"imports\":{\"files\":[\n\"h1\",\n\"h2\"\n],\"lines\":[\n\"l1\",\n\"l2\"\n]},\n"
+    ));
+    assert_eq!(p.imported_file_hashes, ["h2", "h1"]);
+    assert_eq!(p.imported_line_hashes, ["l2", "l1"]);
+    p.imported_file_hashes.sort();
+    p.imported_line_hashes.sort();
+    assert_eq!(assert_round_trip(&p, &Extras::default()), bytes);
+}
+
+#[test]
+fn credit_indices_follow_shot_order_even_when_the_first_shot_overrides_the_header() {
+    use std::sync::Arc;
+    let mut p = super::format_v2_diff_tests::survey(1, 4, 1);
+    let credit = |name| {
+        Arc::new(SurveyCredit {
+            surveyors: crate::models::Person::named(name).into_iter().collect(),
+            ..SurveyCredit::default()
+        })
+    };
+    let shots = &mut p.lines_mut()[0].shots;
+    shots[0].credit = Some(credit("Z"));
+    shots[1].credit = Some(credit("B"));
+    shots[2].credit = Some(credit("B"));
+    shots[3].credit = None;
+    let before = assert_round_trip(&p, &Extras::default());
+    let start = p.lines()[0].start;
+    p.add_line(
+        LineMeta::default(),
+        crate::models::survey::StartAt::Station(start),
+        vec![ShotData {
+            length: 1.0,
+            credit: Some(credit("A")),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    let after = assert_round_trip(&p, &Extras::default());
+    let text = text_of(&after);
+    assert!(text.contains("\"credits\":[\n{\"surveyors\":[{\"name\":\"Z\"}]},\n{\"surveyors\":[{\"name\":\"B\"}]},\n{\"surveyors\":[{\"name\":\"A\"}]}\n],\n\"lines\":["));
+    let rows = |bytes: &[u8]| -> Vec<String> {
+        text_of(bytes)
+            .lines()
+            .filter(|row| row.contains("\"credit\":"))
+            .map(|row| row.trim_end_matches(',').to_string())
+            .collect()
+    };
+    let written = rows(&after);
+    assert_eq!(&written[..3], rows(&before));
+    for (row, value) in written.iter().zip(["1", "0", "null", "2"]) {
+        assert!(row.contains(&format!("\"credit\":{value}")), "{row}");
+    }
+    assert_eq!(written.len(), 4);
+    let changed = text.replace(r#""name":"Z""#, r#""name":"Y""#);
+    assert_ne!(
+        super::survey_digest(&after, "base").unwrap(),
+        super::survey_digest(changed.as_bytes(), "base").unwrap()
+    );
+}
+
+#[test]
+fn late_dictionary_and_inline_credits_share_allocations() {
+    use std::sync::Arc;
+    let (p, extras) = super::format_v2_doc_tests::example();
+    let bytes = encode(&p, &extras, Mode::Normal).unwrap();
+    let text = text_of(&bytes);
+    let team = r#"{"surveyors":[{"name":"A. Diver"}],"date":"2026-03-14"}"#;
+    let dictionary = format!("\"credits\":[\n{team}\n],\n");
+    let late = text
+        .replace(&dictionary, "")
+        .replace("\"end\":true", &format!("{dictionary}\"end\":true"))
+        .replacen("\"credit\":0", &format!("\"credit\":{team}"), 1)
+        .replace("\"credit\":null", "\"credit\":0")
+        .replace(
+            "\"temperature\":24.5",
+            &format!("\"temperature\":24.5,\"credit\":{team}"),
+        );
+    let decoded = decode(late.as_bytes(), &DecodeOptions::default()).unwrap();
+    assert!(decoded.read_only().is_none());
+    let shots = decoded.project.lines().iter().flat_map(|l| &l.shots);
+    let first = decoded.project.lines()[0].shots[0].credit.as_ref().unwrap();
+    for shot in shots {
+        assert!(Arc::ptr_eq(first, shot.credit.as_ref().unwrap()));
+    }
+    let canonical = encode(&decoded.project, &decoded.extras, Mode::Normal).unwrap();
+    assert_eq!(text_of(&canonical).matches(team).count(), 1);
+}
+
+#[test]
+fn credit_indices_and_dictionary_entries_are_bounded() {
+    use super::{DecodeError, Limit};
+    let (p, extras) = super::format_v2_doc_tests::example();
+    let bytes = encode(&p, &extras, Mode::Normal).unwrap();
+    let text = text_of(&bytes);
+    for value in ["1", "-1", "0.5", "9007199254740991", "9007199254740992"] {
+        for from in ["\"credit\":0", "\"credit\":null"] {
+            let bad = text.replacen(from, &format!("\"credit\":{value}"), 1);
+            assert!(
+                matches!(
+                    decode(bad.as_bytes(), &DecodeOptions::default()),
+                    Err(DecodeError::BadValue { .. })
+                ),
+                "{from} -> {value}"
+            );
+        }
+    }
+    let mut options = DecodeOptions::default();
+    options.limits.credit_people = 1;
+    assert!(decode(&bytes, &options).is_ok());
+    for bad in [
+        text.replace("\"credits\":[\n", "\"credits\":[\n{},{},"),
+        text.replace("\"surveyors\":[", "\"surveyors\":[{\"name\":\"B\"},"),
+    ] {
+        assert!(matches!(
+            decode(bad.as_bytes(), &options),
+            Err(DecodeError::TooComplex {
+                limit: Limit::CreditPeople,
+                max: 1
+            })
+        ));
+    }
 }

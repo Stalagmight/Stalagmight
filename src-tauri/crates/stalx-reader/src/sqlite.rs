@@ -68,6 +68,7 @@ pub(crate) fn read(
         (
             d.gps.latitude,
             d.gps.longitude,
+            d.gps.depth_reference,
             format!("section {}", d.station_ref.line_id),
         )
     }))?;

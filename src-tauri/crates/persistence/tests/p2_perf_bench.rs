@@ -194,10 +194,8 @@ fn cached_local_rewrite_does_not_copy_survey_body() {
     let dir = tempfile::tempdir().unwrap();
     let project = synthetic_project(3_000);
     let mut extras = Extras::default();
-    extras
-        .local
-        .display
-        .insert("showGrid".to_string(), "false".to_string());
+    extras.local.speleodb.base_commit = Some("ab".repeat(20));
+    extras.local.speleodb.unpushed_edits = false;
     let validated = ValidatedProject::validate(&project).unwrap();
     let (bytes, _, layout) =
         encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap();
@@ -208,10 +206,7 @@ fn cached_local_rewrite_does_not_copy_survey_body() {
     let fp = write_atomic(&path, &bytes, Guard::Absent).unwrap();
     let cached = CachedV2::from_encoded(Arc::from(bytes), layout);
 
-    extras
-        .local
-        .display
-        .insert("showGrid".to_string(), "true".to_string());
+    extras.local.speleodb.unpushed_edits = true;
     let (next, prep_stats) = measure_alloc(|| cached.with_local(&extras, true).unwrap());
     assert!(
         prep_stats.total_bytes < 16 * 1024 && prep_stats.peak_live_bytes < 16 * 1024,
@@ -328,10 +323,7 @@ fn p2_persistence_bench() {
         let cached_write_ms = median_ms(
             (0..reps)
                 .map(|i| {
-                    extras.local.display.insert(
-                        "showGrid".to_string(),
-                        if i % 2 == 0 { "true" } else { "false" }.to_string(),
-                    );
+                    extras.local.speleodb.unpushed_edits = i % 2 == 0;
                     let t = Instant::now();
                     let (next_fp, next_cached) = cached
                         .write_local_atomic(&path, &extras, true, Guard::Expect(&fp))

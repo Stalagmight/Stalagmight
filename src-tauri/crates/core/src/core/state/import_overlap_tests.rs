@@ -315,6 +315,7 @@ fn an_overlap_update_on_a_hub_of_twelve_thousand_lines_is_guarded_in_linear_time
         line.shots = vec![Shot::from_data(0, grid(i as usize), end)];
         p.lines_mut().push(line);
     }
+    p.counters.next_line_id = first + SPOKES;
     p.assign_session_shot_ids();
     assert!(p.validate().is_empty(), "setup: the hub is valid");
     let spoke = first + SPOKES / 2;

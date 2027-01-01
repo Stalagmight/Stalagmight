@@ -419,7 +419,11 @@ impl LineBuilder {
             name: Some(self.claim_line_name(config.name.as_deref())),
             color: config.color.clone(),
             direction: config.direction.unwrap_or_default(),
-            quality: config.quality,
+            quality: if config.quality.is_finite() && config.quality > 0.0 {
+                config.quality
+            } else {
+                1.0
+            },
             azimuth_reference: config.azimuth_reference.map(AzimuthReference::sanitised),
             section_id: None,
             legacy_surveyor,
@@ -1706,23 +1710,31 @@ fn file_station_entry(line_name: &str, joined: &str, file: &FileStation) -> Entr
     }
 }
 
-/// Record the file hash and the line content hashes (duplicates skipped), so
-/// a re-import is recognised and one undo takes them back with the lines.
-pub(super) fn track_hashes(project: &mut Project, file_hash: Option<&str>, line_hashes: &[String]) {
-    if let Some(hash) = file_hash {
-        if !project.imported_file_hashes.iter().any(|h| h == hash) {
-            project.imported_file_hashes.push(hash.to_string());
-        }
-    }
-    if line_hashes.is_empty() {
+/// History addresses hashes by list position, so record changes in wire order.
+pub(super) fn extend_hashes(list: &mut Vec<String>, items: &[String]) {
+    if items.is_empty() {
         return;
     }
-    let mut held: HashSet<String> = project.imported_line_hashes.iter().cloned().collect();
-    for hash in line_hashes {
-        if held.insert(hash.clone()) {
-            project.imported_line_hashes.push(hash.clone());
+    let mut held: HashSet<_> = list.iter().collect();
+    let added: Vec<_> = items
+        .iter()
+        .filter(|item| held.insert(item))
+        .cloned()
+        .collect();
+    list.extend(added);
+    list.sort_unstable();
+}
+
+pub(super) fn track_hashes(project: &mut Project, file_hash: Option<&str>, line_hashes: &[String]) {
+    if let Some(hash) = file_hash {
+        if let Err(at) = project
+            .imported_file_hashes
+            .binary_search_by(|s| s.as_str().cmp(hash))
+        {
+            project.imported_file_hashes.insert(at, hash.to_string());
         }
     }
+    extend_hashes(&mut project.imported_line_hashes, line_hashes);
 }
 
 /// An Ariane file's entrance elevation (#431), merged without clobbering: an

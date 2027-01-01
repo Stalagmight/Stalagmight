@@ -231,6 +231,7 @@ fn a_hub_of_twelve_thousand_lines_exports_in_linear_time() {
         line.shots = vec![Shot::from_data(0, flat(1.0, f64::from(i % 360)), end)];
         project.lines_mut().push(line);
     }
+    project.counters.next_line_id = first + SPOKES;
     project.assign_session_shot_ids();
     assert!(project.validate().is_empty(), "setup: the hub is valid");
 
