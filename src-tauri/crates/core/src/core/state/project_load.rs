@@ -649,6 +649,7 @@ impl AppState {
         file.path = project.file_path.clone();
         file.session_id = super::open_file::next_file_session_id();
         let mut follow_up_display = false;
+        let outgoing_for_deferred;
         {
             let _owned_io;
             let _io_ref = match io.held_io {
@@ -677,8 +678,15 @@ impl AppState {
                     follow_up_display = true;
                 }
             }
+            let had_open = proj_guard.is_some();
+            let incoming_path = file.path.clone();
+            let incoming_fp = file.fingerprint.clone();
+            let outgoing_path = had_open.then(|| current.path.clone()).flatten();
+            let outgoing_fp = had_open.then(|| current.fingerprint.clone()).flatten();
             *proj_guard = Some(project);
             *current = file;
+            outgoing_for_deferred =
+                had_open.then_some((outgoing_path, outgoing_fp, incoming_path, incoming_fp));
         }
         if follow_up_display {
             let _ = self.display_persist.schedule();
@@ -720,7 +728,21 @@ impl AppState {
         self.note_history_dropped(dropped);
         self.initial_save_deferred
             .store(false, std::sync::atomic::Ordering::Relaxed);
-        self.clear_unrecognised_shot_kinds();
+        let deferred_shots = self.take_deferred_and_clear_unrecognised_shot_kinds();
+        if let Some((out_path, out_fp, in_path, in_fp)) = outgoing_for_deferred {
+            let same_bytes = matches!(
+                (&out_path, &in_path, &out_fp, &in_fp),
+                (Some(op), Some(ip), Some(ofp), Some(ifp))
+                    if super::project_io::same_file(op, ip) && ofp.same_content(ifp)
+            );
+            if same_bytes {
+                if unrecognised_shot_kinds.is_empty() {
+                    unrecognised_shot_kinds = deferred_shots;
+                }
+            } else {
+                self.restore_deferred_unrecognised_shot_kinds(out_path, out_fp, deferred_shots);
+            }
+        }
         unrecognised_shot_kinds
     }
 

@@ -314,6 +314,18 @@ fn repair_v2(
             message: "The project opens normally: nothing needed repairing.".to_string(),
         });
     }
+    let private = super::project_io::is_under_cache_root(path);
+    if private {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            super::project_io::create_private_parent_dir(parent)
+                .map_err(|e| format!("Repair failed: {e}"))?;
+        }
+    }
+    let write = if private {
+        stalx_v2::write_atomic_keeping_temps_private
+    } else {
+        write_atomic_keeping_temps
+    };
     let mut result = install_repaired_v2(
         path,
         bytes,
@@ -321,7 +333,7 @@ fn repair_v2(
         &mut project,
         &report,
         options.deadline,
-        write_atomic_keeping_temps,
+        write,
     )?;
     if report.recycled_ids || report.renumbered_sections {
         let keys =

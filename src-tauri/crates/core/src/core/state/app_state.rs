@@ -1206,13 +1206,68 @@ impl AppState {
     /// Clear any pending unrecognised-shot-kind prompt for the outgoing project
     /// without lowering the monotonic load id guard.
     pub(crate) fn clear_unrecognised_shot_kinds(&self) {
+        let _ = self.take_deferred_and_clear_unrecognised_shot_kinds();
+    }
+
+    /// Clear pending unrecognised-shot-kind diagnostics for the outgoing project
+    /// without lowering the monotonic load id guard, returning any shots still
+    /// deferred because editing was never enabled.
+    pub(crate) fn take_deferred_and_clear_unrecognised_shot_kinds(
+        &self,
+    ) -> Vec<crate::models::UnrecognisedShotKind> {
         let mut guard = match self.unrecognised_shot_kinds.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(pending) = guard.as_mut() {
-            pending.shots.clear();
-            pending.deferred = false;
+        let Some(pending) = guard.as_mut() else {
+            return Vec::new();
+        };
+        let deferred = std::mem::take(&mut pending.deferred);
+        let shots = std::mem::take(&mut pending.shots);
+        if deferred {
+            shots
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Retain unresolved deferred shot-kind diagnostics in
+    /// `pending_download_notice` across a read-only close so reopening the
+    /// exact same bytes and enabling editing still delivers the prompt.
+    pub(super) fn restore_deferred_unrecognised_shot_kinds(
+        &self,
+        path: Option<PathBuf>,
+        installed: Option<crate::persistence::stalx_v2::Fingerprint>,
+        shots: Vec<crate::models::UnrecognisedShotKind>,
+    ) {
+        if shots.is_empty() {
+            return;
+        }
+        let (Some(path), Some(installed)) = (path, installed) else {
+            return;
+        };
+        let mut pending = self
+            .pending_download_notice
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match pending.as_mut() {
+            Some(existing)
+                if super::project_io::same_file(&path, &existing.path)
+                    && existing.installed.same_content(&installed) =>
+            {
+                if existing.unrecognised_shot_kinds.is_empty() {
+                    existing.unrecognised_shot_kinds = shots;
+                }
+            }
+            None => {
+                *pending = Some(super::speleodb_cache_install::PendingDownloadNotice {
+                    path,
+                    installed,
+                    notice: None,
+                    unrecognised_shot_kinds: shots,
+                });
+            }
+            Some(_) => {}
         }
     }
 

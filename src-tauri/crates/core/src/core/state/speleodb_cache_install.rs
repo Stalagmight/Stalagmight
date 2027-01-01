@@ -968,6 +968,21 @@ mod tests {
             .is_empty());
         assert!(state.take_unrecognised_shot_kinds(0).is_empty());
 
+        // Closing before editing is ever enabled must retain the deferred prompt
+        // across a subsequent reopen of the exact same cache copy.
+        assert!(state.close_project().success);
+        let reopened = state
+            .do_load_project_full(dest.clone())
+            .expect("reopen installed cache");
+        assert!(
+            !state.edit_enabled(),
+            "reopened cache without lock stays read-only"
+        );
+        assert!(state
+            .take_unrecognised_shot_kinds(reopened.loading_id)
+            .is_empty());
+        assert!(state.take_unrecognised_shot_kinds(0).is_empty());
+
         // Enabling editing (acquiring the lock) surfaces the deferred list and
         // allows Apply (`SetShotKind`) to succeed.
         state.set_edit_enabled(true);
@@ -982,7 +997,7 @@ mod tests {
         });
         assert!(applied.success, "{:?}", applied.error);
         assert!(state
-            .take_unrecognised_shot_kinds(loaded.loading_id)
+            .take_unrecognised_shot_kinds(reopened.loading_id)
             .is_empty());
         assert!(state.take_unrecognised_shot_kinds(0).is_empty());
 

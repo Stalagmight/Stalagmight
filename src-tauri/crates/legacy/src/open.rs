@@ -67,13 +67,14 @@ const MAX_NAME_LENGTH: usize = 255;
 /// beside it are copied to a private temp directory first; nothing is ever
 /// written to the originals.
 pub fn open_path(path: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyError> {
+    let resolved = path.canonicalize()?;
     let dir = private_dir(opts)?;
     let copy = dir.path().join("project.stalx");
     let mut budget = opts.max_file_bytes;
-    let main_file = open_regular_file(path, true)?;
+    let main_file = open_regular_file(&resolved, false)?;
     budget = copy_capped_file(main_file, &copy, budget, opts.max_file_bytes)?;
     for suffix in SIDECARS {
-        let sidecar = sidecar_of(path, suffix);
+        let sidecar = sidecar_of(&resolved, suffix);
         match open_regular_file(&sidecar, false) {
             Ok(file) => {
                 budget = copy_capped_file(
@@ -818,5 +819,61 @@ mod tests {
             );
             std::fs::remove_file(&sidecar).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_path_canonicalizes_cross_directory_symlink_and_reads_target_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let target_dir = dir.path().join("target");
+        let alias_dir = dir.path().join("alias");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::create_dir_all(&alias_dir).unwrap();
+
+        let real_path = target_dir.join("real.stalx");
+        let project = LegacyProject::new("BeforeWal".to_string(), None);
+        std::fs::write(
+            &real_path,
+            write_v18(&project, &LegacyExtras::default()).unwrap(),
+        )
+        .unwrap();
+
+        // Keep a reader open while committing in WAL mode so the updated name
+        // lives strictly in target_dir/real.stalx-wal, not in the main file.
+        let writer = rusqlite::Connection::open(&real_path).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer
+            .pragma_update(None, "wal_autocheckpoint", 0i64)
+            .unwrap();
+        let reader = rusqlite::Connection::open_with_flags(
+            &real_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM project;")
+            .unwrap();
+        writer
+            .execute("UPDATE project SET name = 'FromTargetWal'", [])
+            .unwrap();
+        assert!(
+            super::sidecar_of(&real_path, "-wal")
+                .metadata()
+                .unwrap()
+                .len()
+                > 0,
+            "WAL sidecar must hold the uncommitted checkpoint frame"
+        );
+
+        let alias_path = alias_dir.join("alias.stalx");
+        std::os::unix::fs::symlink(&real_path, &alias_path).unwrap();
+
+        let opened = super::open_path(&alias_path, &super::OpenOptions::default()).unwrap();
+        assert_eq!(
+            opened.project.name, "FromTargetWal",
+            "open_path must read the WAL beside the canonical target"
+        );
+        drop(reader);
+        drop(writer);
     }
 }

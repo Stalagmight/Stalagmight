@@ -160,7 +160,7 @@ pub(super) fn upgrade_v2(
         })
     };
     match guard {
-        Guard::Expect(expected) | Guard::Settled(expected)
+        Guard::Expect(expected) | Guard::ExpectNofollow(expected) | Guard::Settled(expected)
             if len != Some(expected.len) || metadata.as_ref().is_ok_and(|m| !m.is_file()) =>
         {
             return Err(before(changed()));
@@ -196,7 +196,9 @@ pub(super) fn upgrade_v2(
             }
         })?;
     let held = Fingerprint::of(&whole, None);
-    if let Guard::Expect(expected) | Guard::Settled(expected) = guard {
+    if let Guard::Expect(expected) | Guard::ExpectNofollow(expected) | Guard::Settled(expected) =
+        guard
+    {
         if !held.same_content(expected) {
             return Err(before(changed()));
         }
@@ -207,7 +209,9 @@ pub(super) fn upgrade_v2(
         .publish()
         .map_err(|e| before(UpgradeError::Backup(e)))?;
     let write_guard = match guard {
-        Guard::Expect(_) | Guard::Settled(_) => Guard::Expect(&held),
+        Guard::Expect(_) | Guard::ExpectNofollow(_) | Guard::Settled(_) => {
+            Guard::ExpectNofollow(&held)
+        }
         other => other,
     };
     match write_with_plans(original, bytes, write_guard, private, upgrade_plans) {
@@ -222,7 +226,7 @@ pub(super) fn upgrade_v2(
         }
         Err(e) => {
             if let Kept::New(kept) = kept {
-                discard_backup_with_guard(&kept, original, Guard::Expect(&held));
+                discard_backup_with_guard(&kept, original, Guard::ExpectNofollow(&held));
             }
             Err(before(e))
         }
@@ -252,7 +256,7 @@ pub(super) fn upgrade(
     };
     let unfinished_error = |e| before(UpgradeError::Unfinished(e));
     match guard {
-        Guard::Expect(expected) | Guard::Settled(expected)
+        Guard::Expect(expected) | Guard::ExpectNofollow(expected) | Guard::Settled(expected)
             if len != Some(expected.len)
                 || metadata.as_ref().is_ok_and(|m| !m.is_file())
                 || SidecarSnapshot::read(original, expected.len).as_ref().ok()
@@ -282,7 +286,9 @@ pub(super) fn upgrade(
         })));
     }
     let copy = PrivateCopy::for_upgrade(original).map_err(unfinished_error)?;
-    if let Guard::Expect(expected) | Guard::Settled(expected) = guard {
+    if let Guard::Expect(expected) | Guard::ExpectNofollow(expected) | Guard::Settled(expected) =
+        guard
+    {
         if !copy.main().same_content(expected) || copy.sidecar_snapshot() != *sidecars_at_open {
             return Err(before(changed()));
         }
@@ -322,12 +328,16 @@ pub(super) fn upgrade(
         }),
         settled: settle.then(|| Box::new((held.clone(), copy.sidecar_snapshot()))),
     })?;
+    let main_matches = Fingerprint::matches_path_nofollow(original, &held).unwrap_or(false);
     if !copy.sidecars_match(|suffix| parked.parked(original, suffix))
-        || !Fingerprint::matches_path_nofollow(original, &held).unwrap_or(false)
+        || !main_matches
         || !legacy_settle::sidecars_absent(original)
     {
         parked.restore();
-        return Err(before(changed()));
+        return Err(UpgradeFailure {
+            error: changed(),
+            settled: (settle && main_matches).then(|| Box::new((held, copy.sidecar_snapshot()))),
+        });
     }
     let removed = !parked.is_empty();
     parked.discard();
@@ -415,10 +425,24 @@ pub(super) fn replace_legacy(
     if !copy.source_unchanged() {
         return Err(UpgradeFailure::before_any_write(changed()));
     }
+    let private = super::project_io::is_under_cache_root(original);
+    if private {
+        if let Some(parent) = original.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Err(error) = super::project_io::create_private_parent_dir(parent) {
+                return Err(UpgradeFailure::before_any_write(UpgradeError::Write(
+                    WriteError::Io {
+                        stage: Stage::CreateTemp,
+                        path: original.to_path_buf(),
+                        error,
+                    },
+                )));
+            }
+        }
+    }
     let mut held = copy.main().clone();
     let mut settled = None;
     if unfinished(original).is_some() {
-        held = replace_original(original, whole, &held, false, || copy.source_unchanged())
+        held = replace_original(original, whole, &held, private, || copy.source_unchanged())
             .map_err(|e| UpgradeFailure::before_any_write(UpgradeError::Write(e)))?;
         settled = Some(Box::new((held.clone(), copy.sidecar_snapshot())));
     }
@@ -433,7 +457,12 @@ pub(super) fn replace_legacy(
         sidecars.restore();
         return Err(failed(changed()));
     }
-    match write_atomic_keeping_temps(original, repaired, Guard::Settled(&held)) {
+    let write = if private {
+        stalx_v2::write_atomic_keeping_temps_private
+    } else {
+        write_atomic_keeping_temps
+    };
+    match write(original, repaired, Guard::Settled(&held)) {
         Ok(_) => {
             sidecars.discard();
             Ok(())

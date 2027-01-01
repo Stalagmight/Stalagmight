@@ -1130,7 +1130,14 @@ impl AppState {
         self.bump_speleodb_session();
         self.bump_revision();
         self.set_history_discarded(false);
-        self.clear_unrecognised_shot_kinds();
+        let deferred_shots = self.take_deferred_and_clear_unrecognised_shot_kinds();
+        if replacement.is_none() {
+            self.restore_deferred_unrecognised_shot_kinds(
+                outgoing.path,
+                outgoing.fingerprint,
+                deferred_shots,
+            );
+        }
         {
             let mut undo_stack = self
                 .undo_stack

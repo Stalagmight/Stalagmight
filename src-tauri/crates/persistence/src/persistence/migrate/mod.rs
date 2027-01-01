@@ -827,6 +827,43 @@ fn sidecar_path(path: &Path, suffix: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(name)
 }
 
+/// Whether `section_id` has shots starting after `sequence_order = 0`, meaning
+/// station 0 will be dropped during leading-gap repair.
+struct LeadingGapCheck<'c> {
+    stmt: Option<rusqlite::Statement<'c>>,
+    cache: std::collections::HashMap<u32, bool>,
+}
+
+impl<'c> LeadingGapCheck<'c> {
+    fn new(conn: &'c rusqlite::Connection) -> Result<Self, LegacyError> {
+        let stmt = match conn.prepare("SELECT MIN(sequence_order) FROM shots WHERE section_id = ?1")
+        {
+            Ok(s) => Some(s),
+            Err(e) if is_missing_schema_error(&e) => None,
+            Err(e) => return Err(legacy_header_sql_error(e)),
+        };
+        Ok(Self {
+            stmt,
+            cache: std::collections::HashMap::new(),
+        })
+    }
+
+    fn has_leading_gap(&mut self, line_id: u32) -> Result<bool, LegacyError> {
+        if let Some(&cached) = self.cache.get(&line_id) {
+            return Ok(cached);
+        }
+        let missing_start = match self.stmt.as_mut() {
+            Some(stmt) => stmt
+                .query_row([line_id], |r| r.get::<_, Option<i64>>(0))
+                .map_err(legacy_header_sql_error)?
+                .is_some_and(|min_seq| min_seq > 0),
+            None => false,
+        };
+        self.cache.insert(line_id, missing_start);
+        Ok(missing_start)
+    }
+}
+
 /// Read `zero_datums` and validate `zero_datum_extras` against the same
 /// shot-anchor and placement-mirror rules used by the legacy loader.
 fn read_legacy_header_datums(
@@ -839,6 +876,7 @@ fn read_legacy_header_datums(
 
     let sql = legacy_header_sql_error;
     let limit = i64::try_from(max_datums.saturating_add(1)).unwrap_or(i64::MAX);
+    let mut leading_gaps = LeadingGapCheck::new(conn)?;
 
     let mut base: Vec<(Option<(u32, u32)>, Option<GpsCoordinates>)> = Vec::new();
     match conn.prepare(
@@ -862,6 +900,11 @@ fn read_legacy_header_datums(
                     (Ok(line_id), Ok(station_index)) => Some((line_id, station_index)),
                     _ => None,
                 };
+                if let Some((line_id, 0)) = key {
+                    if leading_gaps.has_leading_gap(line_id)? {
+                        continue;
+                    }
+                }
                 let gps = match (row.get(2), row.get(3), row.get(4)) {
                     (Ok(lat), Ok(lon), Ok(depth)) => GpsCoordinates::new(lat, lon, depth).ok(),
                     _ => None,
@@ -876,6 +919,7 @@ fn read_legacy_header_datums(
     let validated_extras = read_validated_datum_extras(
         conn,
         &base,
+        &mut leading_gaps,
         max_datums,
         stations_total,
         limit,
@@ -946,6 +990,7 @@ fn read_bounded_datum_uuid(
 fn read_validated_datum_extras(
     conn: &rusqlite::Connection,
     base: &[(Option<(u32, u32)>, Option<crate::models::GpsCoordinates>)],
+    leading_gaps: &mut LeadingGapCheck<'_>,
     max_datums: usize,
     stations_total: u64,
     limit: i64,
@@ -1107,7 +1152,8 @@ fn read_validated_datum_extras(
         }
         let anchor_holds = match entry.station_index.checked_sub(1) {
             None => {
-                entry.shot_uuid.is_none()
+                !leading_gaps.has_leading_gap(entry.line_id)?
+                    && entry.shot_uuid.is_none()
                     && match entry.start_shot_uuid.as_deref() {
                         None => true,
                         Some(expected) => match first_shot_uuid.as_mut() {
@@ -1202,7 +1248,9 @@ fn open_legacy_header_connection(
     let sql = legacy_header_sql_error;
     let mut conn = Connection::open_with_flags(
         path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(sql)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
@@ -1223,5 +1271,16 @@ fn open_legacy_header_connection(
         "PRAGMA mmap_size = 0; PRAGMA cell_size_check = ON; PRAGMA temp_store = FILE;",
     )
     .map_err(sql)?;
+    stalagmight_legacy::persistence::journal::limit_pages(&conn, opts.max_file_bytes).map_err(
+        |e| {
+            if e.to_string().contains("too large") {
+                LegacyError::TooLarge {
+                    max: opts.max_file_bytes,
+                }
+            } else {
+                LegacyError::Corrupt(e.to_string())
+            }
+        },
+    )?;
     Ok(conn)
 }

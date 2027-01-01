@@ -851,3 +851,95 @@ fn closed_v2_rename_through_unix_symlink_to_cache_updates_canonical_cache_file()
         );
     });
 }
+
+#[test]
+fn closed_rename_on_unwound_copy_without_watermark_drops_ambiguous_history() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("unwound-no-watermark.stalx");
+
+        // Build a valid undo entry by creating a real edit on a linked project.
+        let seed_state = AppState::new().unwrap();
+        let mut seed_project = super::stalx_fixtures::line_survey("Original");
+        seed_project.ensure_id();
+        let link = SpeleoLink {
+            endpoint: "http://x/".to_owned(),
+            project_id: ID.to_owned(),
+            project_name: "Original".to_owned(),
+            base_commit_sha: Some("abc1234".to_owned()),
+            has_unpushed_edits: false,
+            last_edit_at: None,
+            last_verify_at: None,
+            undo_mode: Some(crate::models::UndoMode::Full),
+        };
+        let seed_extras = super::stalx_fixtures::extras_for(Some(&link));
+        let seed_bytes =
+            stalx_v2::encode(&seed_project, &seed_extras, stalx_v2::Mode::Normal).unwrap();
+        std::fs::write(&path, seed_bytes).unwrap();
+        assert!(seed_state.open_project(path.clone()).success);
+        seed_state.set_edit_enabled(true);
+        assert!(
+            seed_state
+                .execute(crate::core::Command::UpdateLineMetadata {
+                    line_id: 0,
+                    updates: crate::models::LineUpdates {
+                        name: Some(Some("Inherited Step".to_owned())),
+                        ..Default::default()
+                    },
+                })
+                .success
+        );
+        assert!(seed_state.save_project(None).success);
+        assert!(seed_state.close_project().success);
+
+        // Stamp unwound_from with NO inherited_through watermark (ambiguous boundary).
+        let mut decoded_seed = super::stalx_fixtures::decoded(&path);
+        assert!(
+            !decoded_seed.extras.history.undo.is_empty(),
+            "seed file must carry a real persisted undo entry"
+        );
+        decoded_seed.extras.local.speleodb.unwound_from = Some("previous-tip".to_owned());
+        decoded_seed.extras.local.speleodb.inherited_through = None;
+        let seeded = stalx_v2::encode(
+            &decoded_seed.project,
+            &decoded_seed.extras,
+            stalx_v2::Mode::Normal,
+        )
+        .unwrap();
+        std::fs::write(&path, seeded).unwrap();
+
+        // Rename while closed: clearing unwound_from must not expose unverified
+        // inherited entries as local history.
+        let state = AppState::new().unwrap();
+        let renamed = state.set_project_name_for_path(path.clone(), "Forward Name".to_owned());
+        assert!(renamed.success, "{:?}", renamed.error);
+
+        let after = super::stalx_fixtures::decoded(&path);
+        assert_eq!(after.project.name, "Forward Name");
+        assert_eq!(after.extras.local.speleodb.unwound_from, None);
+        assert!(
+            after.extras.history.undo.is_empty() && after.extras.history.redo.is_empty(),
+            "closed rename clearing unwound_from without watermark must drop ambiguous history"
+        );
+
+        // Full-mode push must not emit any inherited undo entries.
+        let push = super::speleodb_push::push_snapshot(
+            &after.project,
+            &after.extras,
+            true,
+            stalx_v2::MAX_V2_FILE_BYTES,
+        )
+        .unwrap();
+        let pushed = stalx_v2::decode(&push.bytes, &stalx_v2::DecodeOptions::default()).unwrap();
+        assert!(pushed.extras.history.undo.is_empty());
+
+        // Reopen and detached Save As must likewise carry zero inherited undo entries.
+        assert!(state.open_project(path.clone()).success);
+        let detached_path = dir.path().join("detached-copy.stalx");
+        assert!(state.save_project(Some(detached_path.clone())).success);
+        let detached = super::stalx_fixtures::decoded(&detached_path);
+        assert!(detached.extras.history.undo.is_empty());
+        assert!(detached.extras.history.redo.is_empty());
+    });
+}

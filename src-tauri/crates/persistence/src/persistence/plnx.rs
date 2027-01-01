@@ -42,10 +42,33 @@ const META_WITH_ID: &str = "CREATE TABLE plnx_meta (
     app_schema_version INTEGER, project_id TEXT
 )";
 
+/// A dive-plan row was written with a newer payload schema version than this build reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewerPlanSchema {
+    pub found: i64,
+    pub supported: u32,
+}
+
+impl std::fmt::Display for NewerPlanSchema {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Dive plan schema version {} is newer than supported version {}. Update Stalagmight to open it.",
+            self.found, self.supported
+        )
+    }
+}
+
+impl std::error::Error for NewerPlanSchema {}
+
 fn check_plan_version(version: i64) -> Result<()> {
     let supported = crate::models::DIVE_PLAN_SCHEMA_VERSION;
-    anyhow::ensure!(version <= i64::from(supported),
-        "Dive plan schema version {version} is newer than supported version {supported}. Update Stalagmight to open it.");
+    if version > i64::from(supported) {
+        return Err(anyhow::Error::new(NewerPlanSchema {
+            found: version,
+            supported,
+        }));
+    }
     Ok(())
 }
 
@@ -136,37 +159,64 @@ pub enum LivePlans {
     Incompatible(anyhow::Error),
 }
 
+enum PlanUpgradeKind {
+    Replaced {
+        original: Option<tempfile::TempPath>,
+        installed: Fingerprint,
+    },
+    BackedUp {
+        backup: PathBuf,
+    },
+}
+
 /// A committed plan migration whose matching survey is still being saved.
 /// The synced original is on the same volume so rollback needs no new space.
 #[must_use = "roll back the plans if the survey save fails"]
 pub struct PlanUpgrade {
     path: PathBuf,
-    original: Option<tempfile::TempPath>,
-    installed: Fingerprint,
+    kind: PlanUpgradeKind,
     pub rewritten: usize,
 }
 
 impl PlanUpgrade {
+    /// Wrap a backed-up sibling `.plnx` so a failed survey write restores it.
+    pub fn from_backup(path: PathBuf, backup: PathBuf) -> Self {
+        Self {
+            path,
+            kind: PlanUpgradeKind::BackedUp { backup },
+            rewritten: 0,
+        }
+    }
+
     pub fn rollback(self) -> Result<()> {
-        let original = self.original.map(tempfile::TempPath::keep).transpose()?;
-        let restore = || -> Result<()> {
-            anyhow::ensure!(
-                Fingerprint::matches_path_nofollow(&self.path, &self.installed)?
-                    && sidecars_absent(&self.path),
-                "The dive-plan file changed during save"
-            );
-            if let Some(saved) = &original {
-                std::fs::rename(saved, &self.path)?;
-            } else {
-                std::fs::remove_file(&self.path)?;
+        match self.kind {
+            PlanUpgradeKind::Replaced {
+                original,
+                installed,
+            } => {
+                let original = original.map(tempfile::TempPath::keep).transpose()?;
+                let restore = || -> Result<()> {
+                    anyhow::ensure!(
+                        Fingerprint::matches_path_nofollow(&self.path, &installed)?
+                            && sidecars_absent(&self.path),
+                        "The dive-plan file changed during save"
+                    );
+                    if let Some(saved) = &original {
+                        std::fs::rename(saved, &self.path)?;
+                    } else {
+                        std::fs::remove_file(&self.path)?;
+                    }
+                    sync_parent(&self.path);
+                    Ok(())
+                };
+                restore().with_context(|| match original {
+                    Some(path) => format!("The original dive plans are in {}", path.display()),
+                    None => "Could not remove the copied dive plans".to_owned(),
+                })
             }
-            sync_parent(&self.path);
-            Ok(())
-        };
-        restore().with_context(|| match original {
-            Some(path) => format!("The original dive plans are in {}", path.display()),
-            None => "Could not remove the copied dive plans".to_owned(),
-        })
+            PlanUpgradeKind::BackedUp { backup } => PlnxStore::rollback_backup(&self.path, &backup)
+                .with_context(|| format!("The original dive plans are in {}", backup.display())),
+        }
     }
 }
 
@@ -326,8 +376,10 @@ impl PlnxStore {
             .context("Failed to write the dive-plan copy")?;
         Ok(PlanUpgrade {
             path: path.to_owned(),
-            original: None,
-            installed,
+            kind: PlanUpgradeKind::Replaced {
+                original: None,
+                installed,
+            },
             rewritten,
         })
     }
@@ -747,8 +799,10 @@ impl PlnxStore {
         sync_parent(path);
         Ok(Some(PlanUpgrade {
             path: path.to_path_buf(),
-            original: Some(original),
-            installed,
+            kind: PlanUpgradeKind::Replaced {
+                original: Some(original),
+                installed,
+            },
             rewritten,
         }))
     }

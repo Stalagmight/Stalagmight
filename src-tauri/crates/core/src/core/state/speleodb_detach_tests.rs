@@ -802,3 +802,100 @@ fn discarding_unlinked_project_does_not_adopt_its_dive_plans_for_legacy_download
         assert_eq!(stored_owner.project_id, owner_a.project_id);
     });
 }
+
+#[test]
+fn discarding_unlinked_project_sets_aside_timestamp_only_plnx_sharing_created_at() {
+    crate::test_helpers::with_isolated_config(|| {
+        let bench = Bench::new();
+        let mut legacy_a = stalagmight_legacy::LegacyProject::new("Local A".to_owned(), None);
+        let shared_created_at = legacy_a.created_at;
+        legacy_a.add_line(stalagmight_legacy::models::LineData {
+            name: Some("Shotless A".to_owned()),
+            ..Default::default()
+        });
+        let legacy_a_bytes =
+            stalagmight_legacy::write_v18(&legacy_a, &stalagmight_legacy::LegacyExtras::default())
+                .expect("write legacy A");
+        std::fs::create_dir_all(bench.dest.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&bench.dest, legacy_a_bytes).expect("write A");
+
+        let state = signed_in(&bench.endpoint);
+        assert!(state.open_project(bench.dest.clone()).success);
+        let mut snap: DivePlanSnapshot = serde_json::from_str("{}").expect("empty plan");
+        snap.origin = Some(crate::models::StationRef::new(0, 0));
+        state
+            .save_dive_plan(None, "Legacy A plan".to_owned(), snap)
+            .expect("save A plan");
+        assert!(state.close_project().success);
+
+        let plans_path = bench.plans_beside(&bench.dest);
+        let owner_a = crate::persistence::plnx::PlnxStore::probe_owner(&plans_path)
+            .expect("probe A")
+            .expect("owner A");
+        assert_eq!(
+            owner_a.project_id, None,
+            "legacy .plnx must be timestamp-only before replacement"
+        );
+
+        // Push unrelated SpeleoDB project B sharing the exact created_at timestamp.
+        let mut proj_b = crate::models::survey::Project::new("Remote B".to_owned(), None);
+        proj_b.created_at = shared_created_at;
+        proj_b.modified_at = shared_created_at;
+        proj_b.ensure_id();
+        let line_b = proj_b
+            .add_line(
+                crate::models::survey::LineMeta {
+                    name: Some("Shotless B".to_owned()),
+                    color: "#336699".to_owned(),
+                    ..Default::default()
+                },
+                crate::models::survey::StartAt::New,
+                Vec::new(),
+            )
+            .expect("line B");
+        let start_b = proj_b.line(line_b).expect("line B").start;
+        proj_b.placements.push(crate::models::survey::Placement {
+            station: start_b,
+            x: 0.0,
+            y: 0.0,
+        });
+        let bytes_b = crate::persistence::stalx_v2::encode(
+            &proj_b,
+            &crate::persistence::stalx_v2::Extras::default(),
+            crate::persistence::stalx_v2::Mode::Normal,
+        )
+        .expect("encode B");
+        bench.repo.lock().expect("repo").push(NEWER, bytes_b);
+
+        // Verify rollback: if writing the cache file fails, the backed-up .plnx
+        // is restored to its original path intact.
+        let obstacle = crate::persistence::stalx_v2::temp_path(&bench.dest);
+        std::fs::create_dir(&obstacle).expect("plant temp obstacle");
+        let shown_blocked = refused_as_unlinked(bench.open(&state, None));
+        assert!(shown_blocked.is_some());
+        assert!(bench.replace(&state, shown_blocked).is_err());
+        assert!(
+            plans_path.exists(),
+            "failed cache install must roll back the backed-up .plnx"
+        );
+        std::fs::remove_dir(&obstacle).expect("remove temp obstacle");
+
+        let shown = refused_as_unlinked(bench.open(&state, None));
+        assert!(shown.is_some());
+        bench.replace(&state, shown).expect("replace A with B");
+
+        assert!(
+            !plans_path.exists(),
+            "timestamp-only .plnx matching incoming created_at must be moved aside"
+        );
+        assert!(
+            crate::persistence::plnx::PlnxStore::previous_backup(&plans_path, &owner_a).is_some(),
+            "discarded project's .plnx must be preserved as a backup"
+        );
+        assert!(state.open_project(bench.dest.clone()).success);
+        assert!(
+            state.list_dive_plans().expect("list B plans").is_empty(),
+            "unrelated remote project B must not adopt discarded legacy project A's timestamp-only plans"
+        );
+    });
+}

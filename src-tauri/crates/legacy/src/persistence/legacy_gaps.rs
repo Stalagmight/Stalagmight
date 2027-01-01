@@ -253,18 +253,22 @@ fn cut(
     let mut dropped_total = 0_usize;
     let mut dropped_refs = DroppedReferences::default();
     let mut moved_datum_starts = Vec::new();
+    let mut dropped_zero_datums = Vec::new();
     for (table, stations, rows) in STATIONS {
         check_deadline(expires)?;
         if columns(conn, table)?.is_empty() {
             continue;
         }
-        let (dropped, dropped_fixes, moved_to_start) =
+        let (dropped, dropped_fixes, moved_to_start, dropped_stations) =
             follow(conn, table, stations, lines, expires)?;
         dropped_total = dropped_total.saturating_add(dropped);
         match *table {
             "station_merges" => dropped_refs.station_merges = dropped,
             "loop_closures" => dropped_refs.loop_closures = dropped,
-            "zero_datums" => dropped_refs.zero_datums = dropped,
+            "zero_datums" => {
+                dropped_refs.zero_datums = dropped;
+                dropped_zero_datums = dropped_stations;
+            }
             "zero_datum_extras" => {
                 dropped_refs.gps_fixes = dropped_fixes;
                 moved_datum_starts = moved_to_start;
@@ -282,7 +286,7 @@ fn cut(
         }
     }
     if has_column(conn, "zero_datum_extras", "in_zero_datums")? {
-        anchor_datums(conn, &moved_datum_starts, expires)?;
+        anchor_datums(conn, &dropped_zero_datums, &moved_datum_starts, expires)?;
     }
     Ok((notes, dropped_total, dropped_refs))
 }
@@ -563,14 +567,14 @@ fn cut_line(
 }
 
 /// Point the rows of `table` at the pieces their stations are on now, and drop
-/// those whose station is gone. Returns `(dropped_rows, dropped_gps_fixes, moved_to_start)`.
+/// those whose station is gone. Returns `(dropped_rows, dropped_gps_fixes, moved_to_start, dropped_stations)`.
 fn follow(
     conn: &Connection,
     table: &str,
     stations: &[(&str, &str)],
     lines: &BTreeMap<i64, Line>,
     expires: Option<Instant>,
-) -> rusqlite::Result<(usize, usize, Vec<(i64, i64)>)> {
+) -> rusqlite::Result<(usize, usize, Vec<(i64, i64)>, Vec<(i64, i64)>)> {
     check_deadline(expires)?;
     let names = stations
         .iter()
@@ -586,14 +590,21 @@ fn follow(
         .query_map([], |row| {
             let at = (0..stations.len())
                 .map(|i| Ok((row.get(1 + 2 * i)?, row.get(2 + 2 * i)?)))
-                .collect::<rusqlite::Result<_>>()?;
+                .collect::<rusqlite::Result<Vec<Station>>>();
+            let at = match at {
+                Ok(at) => at,
+                // Tolerate malformed zero_datum_extras rows just like datum_extras::decode.
+                Err(_) if table == "zero_datum_extras" => return Ok(None),
+                Err(e) => return Err(e),
+            };
             let is_fix = if track_fixes {
-                row.get::<_, Option<i64>>(1 + 2 * stations.len())? == Some(0)
+                row.get::<_, i64>(1 + 2 * stations.len()).ok() == Some(0)
             } else {
                 false
             };
-            Ok((row.get(0)?, at, is_fix))
+            Ok(Some((row.get(0)?, at, is_fix)))
         })?
+        .filter_map(Result::transpose)
         .collect::<rusqlite::Result<_>>()?;
     let now = |(line, index): Station| -> Option<Station> {
         let pieces = &lines.get(&line)?.pieces;
@@ -609,6 +620,7 @@ fn follow(
     };
     let mut moves = Vec::new();
     let mut moved_to_start = Vec::new();
+    let mut dropped_stations = Vec::new();
     let mut dropped = 0;
     let mut dropped_fixes = 0;
     let mut delete_stmt = conn.prepare(&format!("DELETE FROM {table} WHERE rowid = ?1"))?;
@@ -638,6 +650,11 @@ fn follow(
             None => {
                 delete_stmt.execute([row])?;
                 dropped += 1;
+                if table == "zero_datums" {
+                    if let Some(&station) = was.first() {
+                        dropped_stations.push(station);
+                    }
+                }
                 if is_fix {
                     dropped_fixes += 1;
                 }
@@ -669,24 +686,34 @@ fn follow(
         bound.push(row);
         update_stmt.execute(rusqlite::params_from_iter(bound.iter().copied()))?;
     }
-    Ok((dropped, dropped_fixes, moved_to_start))
+    Ok((dropped, dropped_fixes, moved_to_start, dropped_stations))
 }
 
-/// Bring the GPS table in line with the stations. It is ignored whole when a
-/// placement in it has no datum, and a row is ignored when the shot it names
-/// beside its station is not there: a piece's first station ends no shot now.
+/// Bring the GPS table in line with the stations. Only placement mirrors for
+/// zero_datums rows dropped during gap repair are removed so stale mirrors on
+/// unrelated intact lines still fail the loader's consistency check.
 fn anchor_datums(
     conn: &Connection,
+    dropped_zero_datums: &[(i64, i64)],
     moved_to_start: &[(i64, i64)],
     expires: Option<Instant>,
 ) -> rusqlite::Result<()> {
     check_deadline(expires)?;
-    conn.execute(
-        "DELETE FROM zero_datum_extras WHERE in_zero_datums != 0 AND NOT EXISTS (
-             SELECT 1 FROM zero_datums AS d WHERE d.section_id = zero_datum_extras.section_id
-             AND d.station_index = zero_datum_extras.station_index)",
-        [],
-    )?;
+    if !dropped_zero_datums.is_empty() {
+        let mut delete_mirror = conn.prepare(
+            "DELETE FROM zero_datum_extras
+             WHERE in_zero_datums = 1 AND section_id = ?1 AND station_index = ?2
+             AND NOT EXISTS (
+                 SELECT 1 FROM zero_datums AS d WHERE d.section_id = zero_datum_extras.section_id
+                 AND d.station_index = zero_datum_extras.station_index)",
+        )?;
+        for (idx, &(section_id, station_index)) in dropped_zero_datums.iter().enumerate() {
+            if idx.is_multiple_of(DEADLINE_STRIDE) {
+                check_deadline(expires)?;
+            }
+            delete_mirror.execute(params![section_id, station_index])?;
+        }
+    }
     if moved_to_start.is_empty() || !has_column(conn, "zero_datum_extras", "shot_uuid")? {
         return Ok(());
     }

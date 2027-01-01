@@ -879,6 +879,8 @@ impl AppState {
                     Err(e) => return CommandResult::failure(decode_error(path, &e).message),
                 };
                 let renamed = rename_project(&bytes, name).and_then(|renamed| {
+                    let drop_ambiguous_history = extras.local.speleodb.unwound_from.is_some()
+                        && extras.local.speleodb.inherited_through.is_none();
                     if stamp_linked_rename(&mut extras) {
                         extras.local.keep_legacy_display = true;
                         if super::speleodb_base_survey::holds_base_survey(
@@ -887,7 +889,12 @@ impl AppState {
                         ) {
                             extras.local.speleodb.unpushed_edits = false;
                         }
-                        stalx_v2::rewrite_local_keeping_history(&renamed, &extras)
+                        if drop_ambiguous_history {
+                            extras.history = History::default();
+                            stalx_v2::rewrite_local(&renamed, &extras)
+                        } else {
+                            stalx_v2::rewrite_local_keeping_history(&renamed, &extras)
+                        }
                     } else {
                         Ok(renamed)
                     }

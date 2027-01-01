@@ -12,6 +12,7 @@ import { useUIStore } from '../uiStore';
 import { editingBlockedReasonNow, isEditingBlockedNow } from '../../hooks/useEditingBlocked';
 import { FILE_STATUS_CLEARED, selectOnlyConversionUnsaved, selectProjectModified } from '../projectFileStatusActions';
 import { askAboutUnrecognisedShotKinds } from '../unrecognisedShotKinds';
+import { applySpeleoTreeReplacement } from '../../utils/speleoTreeReplacement';
 import type { ConversionNoticeView } from '../../types/ipc/ConversionNoticeView';
 import type { UnrecognisedShotKind } from '../../types/ipc/UnrecognisedShotKind';
 
@@ -364,5 +365,133 @@ describe('unrecognised shot kinds IPC serialization', () => {
 
     expect(ipc).not.toHaveBeenCalled();
     expect(useUIStore.getState().activeDialog).toBeNull();
+  });
+
+  it('overlapping checkFileStatus calls still open the dialog when the first take resolves last', async () => {
+    let releaseFirstTake: (shots: UnrecognisedShotKind[]) => void = () => {};
+    let takeCalls = 0;
+    ipc.mockImplementation((command: string) => {
+      if (command === 'take_unrecognised_shot_kinds') {
+        takeCalls += 1;
+        if (takeCalls === 1) {
+          return new Promise<UnrecognisedShotKind[]>((resolve) => {
+            releaseFirstTake = resolve;
+          });
+        }
+        return Promise.resolve([]);
+      }
+      return Promise.resolve(null);
+    });
+
+    useUIStore.setState({ activeDialog: null, dialogData: {} });
+    const first = useProjectStore.getState().checkFileStatus();
+    // Wait until the first check has issued its take_unrecognised_shot_kinds call.
+    for (let i = 0; i < 10 && takeCalls === 0; i += 1) {
+      await Promise.resolve();
+    }
+    expect(takeCalls).toBe(1);
+
+    const second = useProjectStore.getState().checkFileStatus();
+    await second;
+    expect(takeCalls).toBe(2);
+    expect(useUIStore.getState().activeDialog).toBeNull();
+
+    releaseFirstTake([sampleShot]);
+    await first;
+    expect(useUIStore.getState().activeDialog).toBe('unrecognised-shot-kind');
+    expect(useUIStore.getState().dialogData.shots).toEqual([sampleShot]);
+  });
+
+  it('checkUnrecognisedShotKinds opens the dialog without draining take_conversion_notice', async () => {
+    const called: string[] = [];
+    ipc.mockImplementation(async (command: string) => {
+      called.push(command);
+      if (command === 'take_unrecognised_shot_kinds') return [sampleShot];
+      return null;
+    });
+
+    useUIStore.setState({ activeDialog: null, dialogData: {} });
+    await useProjectStore.getState().checkUnrecognisedShotKinds();
+
+    expect(called).toEqual(['take_unrecognised_shot_kinds']);
+    expect(useUIStore.getState().activeDialog).toBe('unrecognised-shot-kind');
+    expect(useUIStore.getState().dialogData.shots).toEqual([sampleShot]);
+
+    // Switching projects before the reply lands suppresses the stale dialog.
+    let releaseStale: (shots: UnrecognisedShotKind[]) => void = () => {};
+    ipc.mockImplementation((command: string) =>
+      command === 'take_unrecognised_shot_kinds'
+        ? new Promise<UnrecognisedShotKind[]>((resolve) => {
+            releaseStale = resolve;
+          })
+        : Promise.resolve(null),
+    );
+    useUIStore.setState({ activeDialog: null, dialogData: {} });
+    const pending = useProjectStore.getState().checkUnrecognisedShotKinds();
+    useProjectStore.setState({ project: { file_path: '/other.stalx', created_at: 't2' } as never });
+    releaseStale([sampleShot]);
+    await pending;
+    expect(useUIStore.getState().activeDialog).toBeNull();
+  });
+
+  it('preserves one-shot conversionNotice across fast_forwarded start-editing unlock and tree replacement', async () => {
+    let pendingNotice: ConversionNoticeView | null = {
+      source: 'old_format',
+      changes: ['1 station moved by 0.25 m'],
+      details: [],
+      change_parts: [[]],
+      detail_parts: [],
+      brings_back: false,
+      merges_opened: false,
+      unsaved: false,
+      file: 'not_yet_saved',
+    };
+    let takeNoticeCalls = 0;
+    ipc.mockImplementation(async (command: string) => {
+      if (command === 'take_conversion_notice') {
+        takeNoticeCalls += 1;
+        const taken = pendingNotice;
+        pendingNotice = null;
+        return taken;
+      }
+      if (command === 'take_unrecognised_shot_kinds') return [];
+      return null;
+    });
+
+    const origRefresh = useProjectStore.getState().refreshProjectState;
+    const origHistory = useProjectStore.getState().checkHistoryDiscarded;
+    const origLink = useSpeleoStore.getState().refreshLinkStatus;
+    useProjectStore.setState({
+      refreshProjectState: vi.fn(async () => {}) as never,
+      checkHistoryDiscarded: vi.fn(async () => {}) as never,
+    });
+    useSpeleoStore.setState({
+      projectLinkKind: 'linked',
+      link: { editState: 'read_only' } as never,
+      refreshLinkStatus: vi.fn(async () => {}) as never,
+    } as never);
+
+    try {
+      // Simulate fast_forwarded unlock: applyStartEditing flips speleoCanEdit
+      // to true, which runs checkUnrecognisedShotKinds (NOT checkFileStatus).
+      useSpeleoStore.getState().applyStartEditing({ kind: 'fast_forwarded', local_path: '/a.stalx' });
+      await useProjectStore.getState().checkUnrecognisedShotKinds();
+      expect(takeNoticeCalls).toBe(0);
+
+      // Then applySpeleoTreeReplacement clears FILE_STATUS_CLEARED and runs
+      // checkFileStatus(), which takes the notice once and keeps it visible.
+      const applied = await applySpeleoTreeReplacement(undefined, true);
+      expect(applied).toBe(true);
+      await vi.waitFor(() => {
+        expect(useProjectStore.getState().conversionNotice?.changes).toEqual(['1 station moved by 0.25 m']);
+      });
+      expect(takeNoticeCalls).toBe(1);
+    } finally {
+      useProjectStore.setState({
+        refreshProjectState: origRefresh,
+        checkHistoryDiscarded: origHistory,
+      });
+      useSpeleoStore.setState({ refreshLinkStatus: origLink } as never);
+    }
   });
 });

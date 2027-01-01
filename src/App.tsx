@@ -69,6 +69,7 @@ function App() {
   const fileReadOnlyReason = useProjectStore((s) => s.fileReadOnlyReason);
   const conversionNotice = useProjectStore((s) => s.conversionNotice);
   const checkFileStatus = useProjectStore((s) => s.checkFileStatus);
+  const checkUnrecognisedShotKinds = useProjectStore((s) => s.checkUnrecognisedShotKinds);
   const dismissConversionNotice = useProjectStore((s) => s.dismissConversionNotice);
   const autosaveFailure = useProjectStore((s) => s.autosaveFailure);
   const clearAutosaveFailure = useProjectStore((s) => s.clearAutosaveFailure);
@@ -276,11 +277,18 @@ function App() {
   useEffect(() => {
     if (project?.file_path && !loading.isLoading) {
       // The file's own status (`.stalx` v2): read-only because a newer
-      // Stalagmight made it, the old-format conversion notice (taken once),
-      // and any deferred unrecognised-shot-kind prompt once editing unlocks.
+      // Stalagmight made it, and the old-format conversion notice (taken once).
       void checkFileStatus();
     }
-  }, [project?.file_path, loading.isLoading, speleoCanEdit, checkFileStatus]);
+  }, [project?.file_path, loading.isLoading, checkFileStatus]);
+
+  useEffect(() => {
+    if (speleoCanEdit && project?.file_path && !loading.isLoading) {
+      // Surface any deferred unrecognised-shot-kind prompt once editing unlocks,
+      // without draining `take_conversion_notice`.
+      void checkUnrecognisedShotKinds();
+    }
+  }, [speleoCanEdit, project?.file_path, loading.isLoading, checkUnrecognisedShotKinds]);
 
   // Hide splash once config has loaded (or immediately if splash is disabled)
   useEffect(() => {

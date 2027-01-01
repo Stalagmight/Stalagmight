@@ -1335,3 +1335,42 @@ fn unreadable_plans_stop_repair_with_a_way_to_retry() {
     assert_eq!(std::fs::read(plans).unwrap(), b"garbage");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn repair_v2_under_cache_root_enforces_private_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TempDir::new().unwrap();
+    let cache_root = dir.path().join("cache");
+    let project_dir = cache_root.join("proj-v2");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    std::fs::set_permissions(&project_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(&cache_root);
+
+    let path = project_dir.join("project.stalx");
+    let damaged = without(&text(&Extras::default()), "placements");
+    std::fs::write(&path, &damaged).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let result = state().repair_project_file(&path).unwrap();
+    assert!(result.success, "{}", result.message);
+    assert_eq!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600,
+        "repaired v2 file under cache_root must be 0o600"
+    );
+    assert_eq!(
+        std::fs::symlink_metadata(&project_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700,
+        "cache directory must be tightened to 0o700"
+    );
+}

@@ -2085,3 +2085,172 @@ fn remove_leftovers_keeps_other_live_pid_and_recent_partial_files_untouched() {
     }
     forget_backups(&stem);
 }
+
+#[cfg(unix)]
+#[test]
+fn upgrade_v2_refuses_toctou_symlink_swap_to_identical_bytes() {
+    let _config = isolated_config();
+    let dir = TempDir::new().unwrap();
+    let stem = unique_stem("v2-toctou-symlink");
+    let path = dir.path().join(format!("{stem}.stalx"));
+    let identical = dir.path().join("identical.stalx");
+    let initial = b"{\"format\":\"stalx\",\"version\":2}";
+    std::fs::write(&path, initial).unwrap();
+    std::fs::write(&identical, initial).unwrap();
+    let fp = stalx_v2::Fingerprint::hash_file(&path, 1024).unwrap();
+
+    // Swap original to a symlink pointing at identical bytes during the plan
+    // callback (right before the final write_with_plans guard check).
+    let swapped_path = path.clone();
+    let target = identical.clone();
+    let err = super::legacy_upgrade::upgrade_v2(
+        &path,
+        b"{\"format\":\"stalx\",\"version\":2,\"upgraded\":true}",
+        stalx_v2::Guard::Expect(&fp),
+        false,
+        move || {
+            std::fs::remove_file(&swapped_path).unwrap();
+            std::os::unix::fs::symlink(&target, &swapped_path).unwrap();
+            Ok(None)
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err.error,
+            super::legacy_upgrade::UpgradeError::Write(
+                stalx_v2::WriteError::ExternallyModified { .. }
+            )
+        ),
+        "upgrade_v2 must fail closed on a TOCTOU symlink swap: {:?}",
+        err.error
+    );
+    assert!(std::fs::symlink_metadata(&path)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    forget_backups(&stem);
+}
+
+#[test]
+fn upgrade_preserves_settled_when_post_park_recheck_fails_with_main_unchanged() {
+    let _config = isolated_config();
+    let dir = TempDir::new().unwrap();
+    let stem = unique_stem("settled-post-park-recheck");
+    let path = dir.path().join(format!("{stem}.stalx"));
+    write_legacy(&path, &mut Rng::new(31), "SettledRecheck");
+
+    // Leave a non-empty WAL sidecar so `upgrade` enters `settle == true`.
+    let wal_path = sidecar_path(&path, "-wal");
+    {
+        let writer = Connection::open(&path).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer
+            .pragma_update(None, "wal_autocheckpoint", 0i64)
+            .unwrap();
+        let reader =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM project;")
+            .unwrap();
+        writer
+            .execute("UPDATE project SET name = 'WalUpdated'", [])
+            .unwrap();
+        let wal_bytes = std::fs::read(&wal_path).unwrap();
+        assert!(!wal_bytes.is_empty());
+        drop(reader);
+        drop(writer);
+        // Re-plant the WAL bytes cleanly after closing connections.
+        std::fs::write(&wal_path, &wal_bytes).unwrap();
+    }
+    let fp = stalx_v2::Fingerprint::hash_file(&path, stalx_v2::MAX_PROJECT_FILE_BYTES).unwrap();
+    let sidecars = crate::persistence::legacy_copy::SidecarSnapshot::read(&path, fp.len).unwrap();
+
+    // Right after replace_original succeeds (Step::Replaced), mutate the WAL
+    // sidecar so the post-park `copy.sidecars_match` check fails while the
+    // settled main file still matches `held`.
+    let wal_for_hook = wal_path.clone();
+    super::legacy_upgrade::ACT_AT.with(|at| {
+        *at.borrow_mut() = Some((
+            Step::Replaced,
+            Box::new(move || {
+                let mut mutated = std::fs::read(&wal_for_hook).unwrap();
+                mutated[0] ^= 0xff;
+                std::fs::write(&wal_for_hook, mutated).unwrap();
+            }),
+        ));
+    });
+    let failure = super::legacy_upgrade::upgrade(
+        &path,
+        b"{\"format\":\"stalx\",\"version\":2}",
+        stalx_v2::Guard::Expect(&fp),
+        &sidecars,
+        false,
+        || Ok(None),
+    )
+    .unwrap_err();
+    super::legacy_upgrade::ACT_AT.with(|at| {
+        at.borrow_mut().take();
+    });
+    assert!(
+        matches!(
+            failure.error,
+            super::legacy_upgrade::UpgradeError::Write(
+                stalx_v2::WriteError::ExternallyModified { .. }
+            )
+        ),
+        "expected ExternallyModified, got {:?}",
+        failure.error
+    );
+    assert!(
+        failure.settled.is_some(),
+        "upgrade must preserve settled fingerprint when settled main still holds"
+    );
+    let (settled_fp, _) = *failure.settled.unwrap();
+    assert!(
+        stalx_v2::Fingerprint::matches_path_nofollow(&path, &settled_fp).unwrap(),
+        "settled fingerprint must match the settled main file on disk"
+    );
+    forget_backups(&stem);
+}
+
+#[cfg(unix)]
+#[test]
+fn replace_legacy_under_cache_root_keeps_private_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let _config = isolated_config();
+    let dir = TempDir::new().unwrap();
+    let cache_root = dir.path().join("cache");
+    let project_dir = cache_root.join("proj-1");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    std::fs::set_permissions(&project_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(&cache_root);
+
+    let path = project_dir.join("project.stalx");
+    write_legacy(&path, &mut Rng::new(37), "CacheRepair");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let whole = std::fs::read(&path).unwrap();
+    let copy = crate::persistence::legacy_copy::PrivateCopy::for_upgrade(&path).unwrap();
+
+    super::legacy_upgrade::replace_legacy(&path, &whole, &copy, &whole).unwrap();
+
+    assert_eq!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600,
+        "repaired legacy file under cache_root must be 0o600"
+    );
+    assert_eq!(
+        std::fs::symlink_metadata(&project_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700,
+        "cache directory must be tightened to 0o700"
+    );
+}

@@ -2090,3 +2090,79 @@ fn legacy_header_caps_datum_extra_uuid_memory_and_bails_past_stations_total() {
         .unwrap();
     assert_eq!(summary.bounds, Some([-87., 20., -87., 20.]));
 }
+
+#[test]
+fn legacy_header_skips_station_zero_datum_on_leading_gap_to_match_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("leading-gap-datum.stalx");
+    let mut legacy = stalagmight_legacy::LegacyProject::new("LeadingGapBounds".to_string(), None);
+    let line_a = legacy
+        .add_line(LineData {
+            name: Some("Broken".to_string()),
+            shots: vec![
+                shot(90.0, 10.0, 5.0, 5.0, "a-0"),
+                shot(90.0, 12.0, 5.0, 5.0, "a-1"),
+            ],
+            ..Default::default()
+        })
+        .id;
+    let line_b = legacy
+        .add_line(LineData {
+            name: Some("Intact".to_string()),
+            shots: vec![shot(0.0, 8.0, 5.0, 5.0, "b-0")],
+            ..Default::default()
+        })
+        .id;
+    legacy.zero_datums = vec![
+        stalagmight_legacy::models::ZeroDatum {
+            station_ref: stalagmight_legacy::models::StationKey::positional(line_a, 0),
+            gps: GpsCoordinates::new(10.0, -80.0, 0.0).unwrap(),
+            accuracy_m: None,
+            entrance: None,
+        },
+        stalagmight_legacy::models::ZeroDatum {
+            station_ref: stalagmight_legacy::models::StationKey::positional(line_b, 0),
+            gps: GpsCoordinates::new(20.5, -87.25, 0.0).unwrap(),
+            accuracy_m: None,
+            entrance: None,
+        },
+    ];
+    let bytes = write_v18(&legacy, &LegacyExtras::default()).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "DELETE FROM shots WHERE section_id = ?1 AND sequence_order = 0",
+            [line_a],
+        )
+        .unwrap();
+    }
+
+    let migrated = super::migrate_path(&path).unwrap();
+    let migrated_summary = super::super::stalx_v2::Summary::of(&migrated.project, None);
+    let header_summary = super::legacy_header(&path).unwrap().summary.unwrap();
+    assert_eq!(header_summary.center, migrated_summary.center);
+    assert_eq!(header_summary.bounds, migrated_summary.bounds);
+    assert_eq!(header_summary.center, Some([-87.25, 20.5]));
+}
+
+#[test]
+fn legacy_header_rejects_oversized_db_via_limit_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("oversized-pages.stalx");
+    let legacy = stalagmight_legacy::LegacyProject::new("PageCap".to_string(), None);
+    let bytes = write_v18(&legacy, &LegacyExtras::default()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+
+    // Open through open_legacy_header_connection with a byte cap smaller than
+    // the database's actual page_count * page_size so limit_pages rejects it.
+    let small_opts = super::LegacyHeaderOptions {
+        max_file_bytes: 4096,
+        ..Default::default()
+    };
+    let err = super::open_legacy_header_connection(&path, &small_opts, None).unwrap_err();
+    assert!(
+        matches!(err, super::LegacyError::TooLarge { max: 4096 }),
+        "expected TooLarge from limit_pages, got {err:?}"
+    );
+}

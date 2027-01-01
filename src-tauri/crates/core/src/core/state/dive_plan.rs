@@ -1353,17 +1353,30 @@ fn upgrade_owned_plans_classified(
         return Ok(None);
     }
     let resolver = parity.map(|parity| Resolver::new(project, Some(parity)));
+    let reconcile_station_anchors = parity.is_some();
     PlnxStore::upgrade_for_save_owner(
         &ctx.path,
         &ctx.owner,
         new_owner,
         DIVE_PLAN_SCHEMA_VERSION as i32,
         |id, json| match &resolver {
-            Some(resolver) => upgrade_snapshot(resolver, id, json),
+            Some(resolver) => {
+                upgrade_snapshot_for_cache(resolver, reconcile_station_anchors, id, json)
+            }
             None => Ok(None),
         },
     )
-    .map_err(|e| CachePlanError::UpgradeFailed(plans_not_opened(&ctx.path, context, &e)))
+    .map_err(|e| {
+        let msg = plans_not_opened(&ctx.path, context, &e);
+        if e.downcast_ref::<crate::persistence::plnx::NewerPlanSchema>()
+            .is_some()
+            || e.downcast_ref::<crate::models::NewerSchema>().is_some()
+        {
+            CachePlanError::Unreadable(msg)
+        } else {
+            CachePlanError::UpgradeFailed(msg)
+        }
+    })
 }
 
 fn upgrade_owned_plans(
@@ -1837,7 +1850,10 @@ impl AppState {
 
 #[path = "dive_plan_reanchor.rs"]
 mod reanchor;
-use reanchor::{baseline_anchor_for, reanchor_legacy, upgrade_snapshot_on_baseline};
+pub(super) use reanchor::back_up_timestamp_matching_cache_plans;
+use reanchor::{
+    baseline_anchor_for, reanchor_legacy, upgrade_snapshot_for_cache, upgrade_snapshot_on_baseline,
+};
 
 #[cfg(test)]
 #[path = "dive_plan_tests.rs"]

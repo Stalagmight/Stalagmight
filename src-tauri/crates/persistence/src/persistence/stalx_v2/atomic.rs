@@ -498,6 +498,8 @@ pub enum Guard<'a> {
     Overwrite,
     /// The bytes last read or written: anything else is an external change.
     Expect(&'a Fingerprint),
+    /// Like [`Guard::Expect`], refusing a symbolic link at the final component.
+    ExpectNofollow(&'a Fingerprint),
     /// A settled SQLite database must still be a regular file, with no
     /// sidecars recreated while staging the replacement.
     Settled(&'a Fingerprint),
@@ -736,6 +738,24 @@ fn precheck_guard_metadata(dest: &Path, guard: Guard<'_>) -> Result<(), WriteErr
             }
         }
         Guard::Settled(_) => check_settled_path(dest),
+        Guard::ExpectNofollow(expected) => match std::fs::symlink_metadata(dest) {
+            Ok(metadata) if metadata.is_file() && metadata.len() == expected.len => Ok(()),
+            Ok(metadata) => Err(WriteError::ExternallyModified {
+                path: dest.to_path_buf(),
+                found_len: Some(metadata.len()),
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(WriteError::ExternallyModified {
+                    path: dest.to_path_buf(),
+                    found_len: None,
+                })
+            }
+            Err(error) => Err(WriteError::Io {
+                stage: Stage::Guard,
+                path: dest.to_path_buf(),
+                error,
+            }),
+        },
         Guard::Expect(expected) => match std::fs::metadata(dest) {
             Ok(metadata) if metadata.len() == expected.len => Ok(()),
             Ok(metadata) => Err(WriteError::ExternallyModified {
@@ -778,7 +798,32 @@ pub fn write_atomic_keeping_temps(
     bytes: &[u8],
     guard: Guard<'_>,
 ) -> Result<Fingerprint, WriteError> {
-    write_slices(dest, &[bytes], guard, WriteMode::KeepTemps)
+    write_slices(
+        dest,
+        &[bytes],
+        guard,
+        WriteMode {
+            keep_temps: true,
+            private: false,
+        },
+    )
+}
+
+/// [`write_atomic_keeping_temps`] keeping the written file private (`0o600` on Unix).
+pub fn write_atomic_keeping_temps_private(
+    dest: &Path,
+    bytes: &[u8],
+    guard: Guard<'_>,
+) -> Result<Fingerprint, WriteError> {
+    write_slices(
+        dest,
+        &[bytes],
+        guard,
+        WriteMode {
+            keep_temps: true,
+            private: true,
+        },
+    )
 }
 
 /// Internal cache files stay private even if replacing an older public file.
@@ -787,14 +832,21 @@ pub fn write_atomic_private(
     bytes: &[u8],
     guard: Guard<'_>,
 ) -> Result<Fingerprint, WriteError> {
-    write_slices(dest, &[bytes], guard, WriteMode::Private)
+    write_slices(
+        dest,
+        &[bytes],
+        guard,
+        WriteMode {
+            keep_temps: false,
+            private: true,
+        },
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum WriteMode {
-    Save,
-    KeepTemps,
-    Private,
+struct WriteMode {
+    keep_temps: bool,
+    private: bool,
 }
 
 /// Leaf per-path lock serializing concurrent in-process `write_atomic` calls
@@ -904,7 +956,15 @@ pub fn write_atomic_slices(
     parts: &[&[u8]],
     guard: Guard<'_>,
 ) -> Result<Fingerprint, WriteError> {
-    write_slices(dest, parts, guard, WriteMode::Save)
+    write_slices(
+        dest,
+        parts,
+        guard,
+        WriteMode {
+            keep_temps: false,
+            private: false,
+        },
+    )
 }
 
 /// [`write_atomic_slices`] keeping the written file private (`0o600` on Unix).
@@ -913,7 +973,15 @@ pub fn write_atomic_slices_private(
     parts: &[&[u8]],
     guard: Guard<'_>,
 ) -> Result<Fingerprint, WriteError> {
-    write_slices(dest, parts, guard, WriteMode::Private)
+    write_slices(
+        dest,
+        parts,
+        guard,
+        WriteMode {
+            keep_temps: false,
+            private: true,
+        },
+    )
 }
 
 #[cfg(unix)]
@@ -1025,7 +1093,7 @@ fn create_unique_temp(dest: &Path, mode: WriteMode) -> Result<(PathBuf, String, 
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
-            if mode == WriteMode::Private
+            if mode.private
                 || dest
                     .extension()
                     .is_none_or(|ext| !ext.eq_ignore_ascii_case("stalx"))
@@ -1064,10 +1132,13 @@ pub fn write_atomic_staged<T, E>(
 where
     E: From<WriteError>,
 {
-    let mode = if private {
-        WriteMode::Private
-    } else {
-        WriteMode::Save
+    let mode = WriteMode {
+        keep_temps: false,
+        private,
+    };
+    let guard = match (mode.private, guard) {
+        (true, Guard::Expect(expected)) => Guard::ExpectNofollow(expected),
+        (_, other) => other,
     };
     precheck_guard_metadata(dest, guard)?;
     if std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir()) {
@@ -1109,7 +1180,7 @@ where
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (temp, prefix, file) = create_unique_temp(dest, mode)?;
     #[cfg(unix)]
-    if mode != WriteMode::Private {
+    if !mode.private {
         inherit_mode(&file, dest);
     }
     let staged = fill_slices(file, &[bytes], &temp).and_then(|(len, sha256)| {
@@ -1163,6 +1234,10 @@ fn write_slices(
     guard: Guard<'_>,
     mode: WriteMode,
 ) -> Result<Fingerprint, WriteError> {
+    let guard = match (mode.private, guard) {
+        (true, Guard::Expect(expected)) => Guard::ExpectNofollow(expected),
+        (_, other) => other,
+    };
     precheck_guard_metadata(dest, guard)?;
     let legacy_temp = temp_path(dest);
     let io = |stage: Stage, path: &Path| {
@@ -1192,7 +1267,7 @@ fn write_slices(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (temp, prefix, file) = create_unique_temp(dest, mode)?;
     #[cfg(unix)]
-    if mode != WriteMode::Private {
+    if !mode.private {
         inherit_mode(&file, dest);
     }
     let staged = fill_slices(file, parts, &temp).and_then(|(len, sha256)| {
@@ -1221,7 +1296,7 @@ fn write_slices(
     }
     // Now that `dest` holds the new save, sweep any leftover legacy `<dest>.tmp`
     // and any stale same-PID, dead-PID, or same-inode temp siblings.
-    if mode != WriteMode::KeepTemps {
+    if !mode.keep_temps {
         sweep_stale_temps(dest, &legacy_temp, &prefix);
     }
     sync_parent(dest);
@@ -1365,6 +1440,12 @@ pub fn check_guard(dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
     match guard {
         Guard::Overwrite => Ok(()),
         Guard::Expect(expected) => check_unchanged(dest, expected),
+        Guard::ExpectNofollow(expected) => {
+            if !Fingerprint::matches_path_nofollow(dest, expected).unwrap_or(false) {
+                return Err(external_change(dest));
+            }
+            Ok(())
+        }
         Guard::Settled(expected) => {
             if !Fingerprint::matches_path_nofollow(dest, expected).unwrap_or(false) {
                 return Err(external_change(dest));

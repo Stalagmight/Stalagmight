@@ -1137,3 +1137,106 @@ fn gap_on_line_a_does_not_reanchor_stale_station_zero_fix_on_intact_line_b() {
     );
     assert!((migrated.project.datums[0].gps.latitude - 20.5).abs() < 1e-9);
 }
+
+#[test]
+fn gap_on_broken_line_preserves_stale_mirror_rejection_on_intact_line() {
+    let dir = TempDir::new().unwrap();
+    let path_without_gap = named_line(&dir, &[&[10., 15.], &[12., 8.]]);
+    let lines: Vec<u32> = query(&path_without_gap, "SELECT id FROM sections ORDER BY id");
+    let (line_a, line_b) = (lines[0], lines[1]);
+    let shot_b0_uuid: String = Connection::open(&path_without_gap)
+        .unwrap()
+        .query_row(
+            "SELECT uuid FROM shots WHERE section_id = ?1 AND sequence_order = 0",
+            [line_b],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let shot_b1_uuid: String = Connection::open(&path_without_gap)
+        .unwrap()
+        .query_row(
+            "SELECT uuid FROM shots WHERE section_id = ?1 AND sequence_order = 1",
+            [line_b],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    // Intact line B has a real zero_datums row at station 0, PLUS a stale
+    // placement mirror at station 2 (matching shot_b1_uuid, no zero_datums row)
+    // and a valid GPS fix at station 1. Because of the stale mirror,
+    // datum_extras must be rejected as a whole, leaving only the base datum.
+    sql(
+        &path_without_gap,
+        &format!(
+            "INSERT INTO zero_datums (section_id, station_index, latitude, longitude, depth_reference)
+                 VALUES ({line_b}, 0, 20.5, -87.25, 0.0);
+             INSERT INTO zero_datum_extras
+                 (position, section_id, station_index, shot_uuid, in_zero_datums, latitude, longitude, depth_reference, accuracy_m, start_shot_uuid, entrance)
+             VALUES
+                 (0, {line_b}, 0, NULL, 1, NULL, NULL, NULL, 1.5, NULL, 0),
+                 (1, {line_b}, 2, '{shot_b1_uuid}', 1, NULL, NULL, NULL, 2.0, NULL, 0),
+                 (2, {line_b}, 1, '{shot_b0_uuid}', 0, 20.6, -87.3, 0.0, 3.0, NULL, 0);"
+        ),
+    );
+    let path_with_gap = dir.path().join("with-gap.stalx");
+    std::fs::copy(&path_without_gap, &path_with_gap).unwrap();
+    // Create a shot gap on separate line A only.
+    sql(
+        &path_with_gap,
+        &format!("DELETE FROM shots WHERE section_id = {line_a} AND sequence_order = 0;"),
+    );
+
+    let without_gap = migrate_path(&path_without_gap).unwrap();
+    let with_gap = migrate_path(&path_with_gap).unwrap();
+    assert_eq!(without_gap.project.datums.len(), 1);
+    assert_eq!(
+        with_gap.project.datums.len(),
+        1,
+        "gap repair on line A must not delete the stale mirror on intact line B"
+    );
+    assert!((with_gap.project.datums[0].gps.latitude - 20.5).abs() < 1e-9);
+}
+
+#[test]
+fn malformed_in_zero_datums_row_is_tolerated_with_and_without_shot_gap() {
+    let dir = TempDir::new().unwrap();
+    let path_without_gap = named_line(&dir, &[&[10., 15.], &[12.]]);
+    let lines: Vec<u32> = query(&path_without_gap, "SELECT id FROM sections ORDER BY id");
+    let (line_a, line_b) = (lines[0], lines[1]);
+    let shot_b0_uuid: String = Connection::open(&path_without_gap)
+        .unwrap()
+        .query_row(
+            "SELECT uuid FROM shots WHERE section_id = ?1 AND sequence_order = 0",
+            [line_b],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    sql(
+        &path_without_gap,
+        &format!(
+            "INSERT INTO zero_datums (section_id, station_index, latitude, longitude, depth_reference)
+                 VALUES ({line_b}, 0, 20.5, -87.25, 0.0);
+             INSERT INTO zero_datum_extras
+                 (position, section_id, station_index, shot_uuid, in_zero_datums, latitude, longitude, depth_reference, accuracy_m, start_shot_uuid, entrance)
+             VALUES
+                 (0, {line_b}, 0, NULL, 1, NULL, NULL, NULL, 2.0, NULL, 0),
+                 (1, {line_b}, 1, '{shot_b0_uuid}', 'not-an-int', 20.6, -87.3, 0.0, 3.0, NULL, 0);"
+        ),
+    );
+    let path_with_gap = dir.path().join("malformed-with-gap.stalx");
+    std::fs::copy(&path_without_gap, &path_with_gap).unwrap();
+    sql(
+        &path_with_gap,
+        &format!("DELETE FROM shots WHERE section_id = {line_a} AND sequence_order = 0;"),
+    );
+
+    let without_gap = migrate_path(&path_without_gap).unwrap();
+    let with_gap = migrate_path(&path_with_gap).unwrap();
+    assert_eq!(without_gap.project.datums.len(), 1);
+    assert_eq!(with_gap.project.datums.len(), 1);
+    assert_eq!(
+        with_gap.project.datums[0].accuracy_m,
+        without_gap.project.datums[0].accuracy_m
+    );
+}

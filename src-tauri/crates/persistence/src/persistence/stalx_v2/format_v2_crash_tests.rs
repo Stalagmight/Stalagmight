@@ -389,3 +389,35 @@ fn commit_lock_degrades_on_enolck_and_serializes_staged_before_commit() {
     assert_eq!(std::fs::read(&dest).unwrap(), b"survey");
     assert_eq!(std::fs::read(&sibling).unwrap(), b"plans");
 }
+
+#[cfg(unix)]
+#[test]
+fn expect_nofollow_and_private_writes_refuse_symlink_with_identical_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("cache.stalx");
+    let identical = dir.path().join("identical.stalx");
+    let original = b"same-content-bytes";
+    std::fs::write(&dest, original).unwrap();
+    std::fs::write(&identical, original).unwrap();
+    let fp = Fingerprint::hash_file(&dest, 1024).unwrap();
+
+    // Swap dest to a symlink pointing at identical bytes.
+    std::fs::remove_file(&dest).unwrap();
+    std::os::unix::fs::symlink(&identical, &dest).unwrap();
+
+    let err = write_atomic(&dest, b"updated", Guard::ExpectNofollow(&fp)).unwrap_err();
+    assert!(
+        matches!(err, WriteError::ExternallyModified { .. }),
+        "Guard::ExpectNofollow must refuse a symlink even with identical bytes: {err:?}"
+    );
+    let err_priv = super::write_atomic_private(&dest, b"updated", Guard::Expect(&fp)).unwrap_err();
+    assert!(
+        matches!(err_priv, WriteError::ExternallyModified { .. }),
+        "write_atomic_private must enforce nofollow even when given Guard::Expect: {err_priv:?}"
+    );
+    assert!(std::fs::symlink_metadata(&dest)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::read(&identical).unwrap(), original);
+}

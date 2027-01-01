@@ -130,7 +130,23 @@ impl AppState {
                                 )
                         });
                         if !same_lineage {
-                            return Ok(None);
+                            return match super::dive_plan::back_up_timestamp_matching_cache_plans(
+                                dest,
+                                &prepared.project,
+                            ) {
+                                Ok(plans) => Ok(plans),
+                                Err(super::dive_plan::CachePlanError::Unreadable(error)) => {
+                                    tracing::warn!(
+                                        %error,
+                                        path = ?dest,
+                                        "Could not inspect dive plans during cache install; proceeding"
+                                    );
+                                    Ok(None)
+                                }
+                                Err(super::dive_plan::CachePlanError::UpgradeFailed(error)) => {
+                                    Err(error)
+                                }
+                            };
                         }
                         match super::dive_plan::transfer_cache_plans_for_install(
                             dest,

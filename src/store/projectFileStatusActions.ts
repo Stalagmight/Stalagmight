@@ -69,6 +69,9 @@ export interface ProjectFileStatusActions {
    *  whether it is still a 0.6.0 file (peeks), and the conversion notice
    *  (taken once). */
   checkFileStatus: () => Promise<void>;
+  /** Ask the backend only for any deferred unrecognised-shot-kind prompt
+   *  (never drains `take_conversion_notice`). */
+  checkUnrecognisedShotKinds: () => Promise<void>;
   /** Hide the conversion notice for the open project. */
   dismissConversionNotice: () => void;
   /** A save converted the open project from a 0.6.0 file
@@ -89,6 +92,19 @@ export const FILE_STATUS_CLEARED = {
 /** Last-issued-wins, as for the other post-load checks. */
 let fileStatusCheckSeq = 0;
 
+function isSameProject(
+  get: StoreApi<ProjectStore>['getState'],
+  pathAtStart: string | null,
+  opAtStart: number,
+): boolean {
+  const cur = get();
+  return (
+    cur.project !== null &&
+    (cur.project.file_path ?? null) === pathAtStart &&
+    cur.loading.clientOpId === opAtStart
+  );
+}
+
 export function createProjectFileStatusActions(
   set: StoreApi<ProjectStore>['setState'],
   get: StoreApi<ProjectStore>['getState'],
@@ -101,15 +117,8 @@ export function createProjectFileStatusActions(
       const pathAtStart = get().project?.file_path ?? null;
       const opAtStart = get().loading.clientOpId;
       const mySeq = ++fileStatusCheckSeq;
-      const stale = () => {
-        const cur = get();
-        return (
-          mySeq !== fileStatusCheckSeq ||
-          cur.project === null ||
-          (cur.project.file_path ?? null) !== pathAtStart ||
-          cur.loading.clientOpId !== opAtStart
-        );
-      };
+      const sameProject = () => isSameProject(get, pathAtStart, opAtStart);
+      const stale = () => mySeq !== fileStatusCheckSeq || !sameProject();
       try {
         const readOnly = await invokeIpc<string | null>('project_read_only_reason', undefined, {
           purpose: 'learn whether the open file was made with a newer Stalagmight',
@@ -136,8 +145,17 @@ export function createProjectFileStatusActions(
       } catch (e) {
         console.error('Failed to read the conversion notice:', e);
       }
-      if (stale()) return;
-      await askAboutUnrecognisedShotKinds(0, () => !stale());
+      // Guard the one-shot take on project path + clientOpId only, so two
+      // overlapping checks for the same project never drop a consumed reply.
+      if (!sameProject()) return;
+      await askAboutUnrecognisedShotKinds(0, sameProject);
+    },
+
+    checkUnrecognisedShotKinds: async () => {
+      const pathAtStart = get().project?.file_path ?? null;
+      const opAtStart = get().loading.clientOpId;
+      if (pathAtStart === null) return;
+      await askAboutUnrecognisedShotKinds(0, () => isSameProject(get, pathAtStart, opAtStart));
     },
 
     dismissConversionNotice: () => set({ conversionNotice: null }),

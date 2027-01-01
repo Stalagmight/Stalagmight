@@ -3,11 +3,13 @@
 //! resolver over the survey being saved.
 
 use std::cell::OnceCell;
+use std::path::Path;
 
 use super::{
-    anchor_line_in, locate_in, place_by_neighbours_in, place_key_in, to_anchor, written_by_legacy,
-    BaselineView, LegacyLineSnapshot, LegacyParity, LineId, LineView, PersistedDivePlanSnapshot,
-    PlanAnchor, Resolver, StationAnchor, StationKey, StoredAnchor,
+    anchor_line_in, locate_in, place_by_neighbours_in, place_key_in, plans_not_opened, to_anchor,
+    written_by_legacy, BaselineView, CachePlanError, LegacyLineSnapshot, LegacyParity, LineId,
+    LineView, PersistedDivePlanSnapshot, PlanAnchor, PlanOwner, PlanUpgrade, PlnxContext,
+    PlnxStore, Project, Resolver, StationAnchor, StationKey, StationRef, StoredAnchor,
 };
 
 fn place_in_view(
@@ -197,4 +199,125 @@ pub(super) fn reanchor_legacy(
         .iter_mut()
         .for_each(|m| renew(&mut m.station));
     p
+}
+
+/// Reconcile a station-bearing anchor against its neighbouring shot UUIDs when
+/// an independent legacy remigration cannot guarantee station-ID continuity.
+fn reconcile_station_anchor(r: &Resolver<'_>, anchor: &mut StoredAnchor) -> bool {
+    let StoredAnchor::Pair(pair) = anchor else {
+        return false;
+    };
+    let placed = if pair.a.is_some() || pair.b.is_some() {
+        let a = pair.a.as_deref().and_then(|u| r.locate(pair.line_id, u));
+        let b = pair.b.as_deref().and_then(|u| r.locate(pair.line_id, u));
+        anchor_line_in(r.project, pair, a, b)
+            .and_then(|line| place_by_neighbours_in(r.project, r.legacy, pair, line, a, b))
+            .and_then(|(line, idx)| Some(StationRef::new(line, u32::try_from(idx).ok()?)))
+    } else if r
+        .project
+        .line(pair.line_id)
+        .is_some_and(|line| line.shots.is_empty())
+    {
+        Some(StationRef::new(pair.line_id, 0))
+    } else {
+        None
+    };
+    if let Some(fresh) = placed.and_then(|slot| to_anchor(r.project, Some(slot))) {
+        if *anchor != fresh {
+            *anchor = fresh;
+            return true;
+        }
+        return false;
+    }
+    if pair.station.take().is_some() {
+        return true;
+    }
+    false
+}
+
+/// Upgrade a plan row during a cache install, reconciling both legacy anchors
+/// and station-bearing anchors when migration lacks station-ID continuity.
+pub(super) fn upgrade_snapshot_for_cache(
+    resolver: &Resolver<'_>,
+    reconcile_station_anchors: bool,
+    id: i64,
+    json: &str,
+) -> anyhow::Result<Option<String>> {
+    let mut persisted: PersistedDivePlanSnapshot =
+        match crate::models::disk_names::from_disk_str(json) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(plan = id, error = %e, "an unreadable dive plan was not upgraded");
+                return Ok(None);
+            }
+        };
+    if !reconcile_station_anchors {
+        if !persisted.anchors().any(written_by_legacy) {
+            return Ok(None);
+        }
+        let upgraded = reanchor_legacy(resolver, persisted);
+        return Ok(Some(crate::models::disk_names::to_disk_string(&upgraded)?));
+    }
+    let no_parity = Resolver::new(resolver.project, None);
+    let mut changed = false;
+    let mut renew = |anchor: &mut StoredAnchor| {
+        if written_by_legacy(anchor) {
+            changed = true;
+            if let Some(fresh) = resolver
+                .place(anchor)
+                .and_then(|s| to_anchor(resolver.project, Some(s)))
+            {
+                *anchor = fresh;
+                return;
+            }
+            if let Some(legacy) = resolver.legacy {
+                rewrite_unresolved_legacy_anchor(anchor, legacy, |a| no_parity.place(a).is_some());
+            }
+            return;
+        }
+        if reconcile_station_anchor(resolver, anchor) {
+            changed = true;
+        }
+    };
+    persisted.origin.iter_mut().for_each(&mut renew);
+    persisted.endpoint.iter_mut().for_each(&mut renew);
+    persisted.waypoints.iter_mut().for_each(&mut renew);
+    persisted
+        .stage_drop_overrides
+        .iter_mut()
+        .flatten()
+        .for_each(&mut renew);
+    persisted
+        .marked_points
+        .iter_mut()
+        .for_each(|m| renew(&mut m.station));
+    if !changed {
+        return Ok(None);
+    }
+    Ok(Some(crate::models::disk_names::to_disk_string(&persisted)?))
+}
+
+/// Set aside an adjacent `.plnx` on a non-lineage cache replacement whenever
+/// timestamp-only matching would let the unrelated incoming project claim it.
+pub(in crate::core::state) fn back_up_timestamp_matching_cache_plans(
+    stalx: &Path,
+    incoming: &Project,
+) -> Result<Option<PlanUpgrade>, CachePlanError> {
+    let path = PlnxContext::path_beside(stalx);
+    let incoming_owner = PlanOwner::of(incoming);
+    let stored = PlnxStore::probe_owner(&path).map_err(|e| {
+        CachePlanError::Unreadable(plans_not_opened(&path, "Could not inspect dive plans", &e))
+    })?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let timestamp_only_match = (stored.project_id.is_none() || incoming_owner.project_id.is_none())
+        && stored.matches(&incoming_owner);
+    if !timestamp_only_match {
+        return Ok(None);
+    }
+    let backup = PlnxStore::move_owned_to_backup(&path, &incoming_owner).map_err(|e| {
+        CachePlanError::UpgradeFailed(plans_not_opened(&path, "Could not back up dive plans", &e))
+    })?;
+    Ok(backup.map(|saved| PlanUpgrade::from_backup(path, saved)))
 }

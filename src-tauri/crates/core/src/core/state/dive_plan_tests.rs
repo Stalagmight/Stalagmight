@@ -3101,10 +3101,20 @@ mod legacy {
                 write_v2_project(&source, &migrated_in.project, Some(&link));
             }
 
-            // Open the outgoing legacy cache and make destructive unsaved live
-            // edits (delete all shots) before discarding it in favour of incoming.
+            // Open the outgoing legacy cache, save a second plan through the
+            // current API (writing station-bearing anchors), and then make
+            // destructive unsaved live edits (delete all shots) before
+            // discarding it in favour of incoming.
             let state = open(&w.path);
             state.set_edit_enabled(true);
+            let mut current_snap: crate::models::DivePlanSnapshot =
+                serde_json::from_str("{}").unwrap();
+            current_snap.origin = Some(StationRef::new(w.k, 5));
+            current_snap.endpoint = Some(StationRef::new(w.k, 0));
+            let current_id = state
+                .save_dive_plan(None, "Current API plan".to_string(), current_snap)
+                .unwrap()
+                .id;
             let live_shot_ids: Vec<u32> = project_of(&state)
                 .line(w.k)
                 .unwrap()
@@ -3143,32 +3153,80 @@ mod legacy {
                 .unwrap();
 
             let reopened = open(&w.path);
-            let loaded = reopened.load_dive_plan(id).unwrap();
-            assert_eq!(
-                loaded.stale_ref_count, 0,
-                "incoming_is_legacy={incoming_is_legacy}: pins must survive upstream insertion and discarded live edits"
-            );
             let proj = project_of(&reopened);
-            let origin_ref = loaded.snapshot.origin.unwrap();
-            let endpoint_ref = loaded.snapshot.endpoint.unwrap();
-            assert_eq!(origin_ref, StationRef::new(w.k, 6));
-            assert_eq!(endpoint_ref, StationRef::new(w.k, 1));
-            assert!(
-                near(xy(&proj, origin_ref), expected_origin),
-                "incoming_is_legacy={incoming_is_legacy}: origin jumped after upstream insertion"
-            );
-            assert!(
-                near(xy(&proj, endpoint_ref), expected_endpoint),
-                "incoming_is_legacy={incoming_is_legacy}: endpoint jumped after upstream insertion"
-            );
-            let row = PlnxStore::open_read_only(&plans)
-                .unwrap()
-                .get(id)
-                .unwrap()
-                .unwrap();
-            let persisted: PersistedDivePlanSnapshot = from_disk_str(&row.snapshot_json).unwrap();
-            assert!(persisted.anchors().all(|a| !written_by_legacy(a)));
+            for (label, plan_id) in [("legacy", id), ("current-api", current_id)] {
+                let loaded = reopened.load_dive_plan(plan_id).unwrap();
+                assert_eq!(
+                    loaded.stale_ref_count, 0,
+                    "incoming_is_legacy={incoming_is_legacy} ({label}): pins must survive upstream insertion and discarded live edits"
+                );
+                let origin_ref = loaded.snapshot.origin.unwrap();
+                let endpoint_ref = loaded.snapshot.endpoint.unwrap();
+                assert_eq!(origin_ref, StationRef::new(w.k, 6), "{label}");
+                assert_eq!(endpoint_ref, StationRef::new(w.k, 1), "{label}");
+                assert!(
+                    near(xy(&proj, origin_ref), expected_origin),
+                    "incoming_is_legacy={incoming_is_legacy} ({label}): origin jumped after upstream insertion"
+                );
+                assert!(
+                    near(xy(&proj, endpoint_ref), expected_endpoint),
+                    "incoming_is_legacy={incoming_is_legacy} ({label}): endpoint jumped after upstream insertion"
+                );
+                let row = PlnxStore::open_read_only(&plans)
+                    .unwrap()
+                    .get(plan_id)
+                    .unwrap()
+                    .unwrap();
+                let persisted: PersistedDivePlanSnapshot =
+                    from_disk_str(&row.snapshot_json).unwrap();
+                assert!(persisted.anchors().all(|a| !written_by_legacy(a)));
+            }
         }
+    }
+
+    #[test]
+    fn newer_plan_row_schema_version_does_not_block_cache_install() {
+        use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+        use crate::core::state::stalx_fixtures::{fixture_link, write_legacy_link_only};
+        crate::app_dirs::init_for_test();
+        let dir = TempDir::new().unwrap();
+        let _cache = super::super::super::speleodb_local_state::TestCacheRoot::set(dir.path());
+        let w = write_legacy(&dir);
+        let (plans, id) = plan_on_line_ends(&w, &dir);
+        let link = fixture_link("https://example.org", false);
+        write_legacy_link_only(&w.path, &link);
+
+        // Stamp a newer per-row dive-plan schema version than this build reads.
+        rusqlite::Connection::open(&plans)
+            .unwrap()
+            .execute(
+                "UPDATE dive_plans SET schema_version = ?1 WHERE id = ?2",
+                rusqlite::params![crate::models::DIVE_PLAN_SCHEMA_VERSION + 1, id],
+            )
+            .unwrap();
+
+        let source = dir.path().join("incoming.stalx");
+        std::fs::copy(&w.path, &source).unwrap();
+        let state = open(&w.path);
+        let prepared = state
+            .prepare_download(
+                &source,
+                link.clone(),
+                InheritedUndo::Drop,
+                &crate::persistence::stalx_v2::DecodeOptions::default(),
+            )
+            .unwrap();
+        let installed = state.replace_cache_for_session(
+            prepared,
+            &w.path,
+            &link.project_id,
+            LocalEditsPolicy::Discard,
+            state.speleodb_session_generation(),
+        );
+        assert!(
+            installed.is_ok(),
+            "newer per-row dive_plans.schema_version must warn and not block cache install: {installed:?}"
+        );
     }
 
     #[test]
