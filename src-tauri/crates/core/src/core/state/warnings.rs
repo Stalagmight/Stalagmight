@@ -821,10 +821,9 @@ impl AppState {
         let permit = self
             .begin_edit(what)
             .map_err(|f| f.error.unwrap_or_default())?;
-        if self.with_file(|file| file.extras.read_only.is_some()) {
+        if let Some(clause) = self.read_only_clause_now() {
             return Err(format!(
-                "{}: {what} is disabled: this project was made with a newer Stalagmight and is \
-                 open read-only",
+                "{}: {what} is disabled: {clause} and is open read-only",
                 super::open_file::READ_ONLY_FILE_CODE
             ));
         }

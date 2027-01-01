@@ -221,9 +221,9 @@ pub use salvage::{Repair, SalvageReport};
 pub(crate) use summary::longitude_bounds;
 pub use summary::Summary;
 pub use types::{
-    CountLimits, DecodeNote, DecodeOptions, Decoded, Earlier, Extras, History, IgnoredWarning,
-    Limit, LocalState, LocalSync, Mode, Preserved, PushOptions, RawJson, ReadOnly, SpeleoDbLink,
-    MAX_PROJECT_FILE_BYTES, MAX_V2_FILE_BYTES,
+    AwaitingUpgrade, CountLimits, DecodeNote, DecodeOptions, Decoded, Earlier, Extras, History,
+    IgnoredWarning, Limit, LocalState, LocalSync, Mode, Preserved, PushOptions, RawJson, ReadOnly,
+    SpeleoDbLink, MAX_PROJECT_FILE_BYTES, MAX_V2_FILE_BYTES,
 };
 pub use upgrade::UpgradeReport;
 /// The format's date rule (0001-01-01 ..= 9999-12-31, F10), which the

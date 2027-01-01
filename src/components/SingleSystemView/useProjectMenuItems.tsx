@@ -37,6 +37,7 @@ import {
   MapIcon,
   TargetIcon,
 } from '../common/icons';
+import { readOnlyFileNoticeKey } from '../../utils/readOnlyFileKind';
 
 /** The rows that open, replace, relocate or close the project, or import into it:
  *  none may run under an export being written (it exports THIS project's file
@@ -86,7 +87,7 @@ export function useProjectMenuItems({ onSave, saveFailed = false }: UseProjectMe
   return useMemo(() => {
     const sz = 18;
     const readOnlyOff: Partial<AppMenuItem> = fileReadOnly
-      ? { disabled: true, disabledReason: t('editGate.readOnlyFileNotice') }
+      ? { disabled: true, disabledReason: t(readOnlyFileNoticeKey()) }
       : {};
 
     const saveAndClose = async () => {

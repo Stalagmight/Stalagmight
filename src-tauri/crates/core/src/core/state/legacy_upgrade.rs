@@ -1,8 +1,8 @@
 //! The first version 2 write over a legacy (SQLite) `.stalx` (plan 7.2.10):
 //! the original is made whole, kept in the app-data backups folder, and only
 //! then replaced. Every write over a legacy file whose survey exists only on
-//! this computer goes through [`upgrade`]: the first save of an opened one, a
-//! Recents rename and a SpeleoDB link strip of a closed one, and a Save As or
+//! this computer goes through [`upgrade`]: the first save of an opened one,
+//! a SpeleoDB link strip of a closed one, and a Save As or
 //! Save a Copy onto one (the 0.6.0 file it replaces is kept like any other
 //! original).
 //!
@@ -525,6 +525,13 @@ fn keep(original: &Path, bytes: &[u8]) -> Result<Kept, String> {
         "Kept the legacy original before writing version 2"
     );
     Ok(Kept::New(kept))
+}
+
+/// [`keep`] for an upgrade the user accepted before any save: where the
+/// original is kept now, a copy kept earlier with the same bytes included.
+/// The upgrading save then finds it ([`already_kept`]) and writes no second.
+pub(super) fn keep_original(original: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    keep(original, bytes).map(|kept| kept.path().to_path_buf())
 }
 
 /// Where step 4 left the original.

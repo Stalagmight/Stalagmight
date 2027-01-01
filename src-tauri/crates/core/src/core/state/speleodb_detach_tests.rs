@@ -331,6 +331,7 @@ fn a_converted_legacy_copy_goes_too() {
         legacy_linked_project(&bench.dest, Some(&link));
         let state = signed_in(&bench.endpoint);
         assert!(state.open_project(bench.dest.clone()).success);
+        state.upgrade_if_awaiting();
         assert!(bench.convert(&state));
         assert!(!bench.dest.exists());
     });

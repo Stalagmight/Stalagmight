@@ -46,6 +46,7 @@ const NOT_AN_EDIT: &[(&str, &str)] = &[
     ("do_load_project_full_binary", "open"),
     ("do_reload_project_full_binary", "open again from disk"),
     ("save_project_overwriting", "save"),
+    ("accept_format_upgrade", "keeps the original, then saves"),
     ("delete_project", "closes the project whose file it deletes"),
     // SpeleoDB: the open copy is replaced by a server revision, or closed.
     ("speleodb_open_project", "open"),

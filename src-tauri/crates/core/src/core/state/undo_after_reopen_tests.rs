@@ -678,6 +678,7 @@ fn a_legacy_history_is_dropped_with_the_earlier_version_banner() {
             .unwrap();
     assert!(rows > 0, "setup: the legacy file holds a history");
     let state = open(&path);
+    state.upgrade_if_awaiting();
     assert!(state.history_discarded());
     assert!(state.history_discarded_from_earlier_version());
     assert!(state.get_undo_stack().is_empty() && state.get_redo_stack().is_empty());

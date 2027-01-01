@@ -11,6 +11,7 @@ import { getErrorMessage, invokeIpc } from './ipc';
 import i18n from '../i18n';
 import { importReceiptSummaryParts, isEmptyImportReceipt } from './importReceipt';
 import { TOAST_KEYS } from './toastKeys';
+import { isReadOnlyFileAwaitingUpgrade } from './readOnlyFileKind';
 import { showReadOnlyFileNotice } from './blockedNotice';
 import {
   isEditDisabledError,
@@ -200,7 +201,7 @@ function saveFailureMessage(kind: SaveErrorKind, error: string): string {
     case 'path-too-long':
       return i18n.t('dialogs.saveFailure.pathTooLong');
     case 'read-only-file':
-      return i18n.t('dialogs.saveFailure.readOnlyFile');
+      return i18n.t(isReadOnlyFileAwaitingUpgrade() ? 'dialogs.saveFailure.readOnlyOlderFormat' : 'dialogs.saveFailure.readOnlyFile');
     default:
       return error;
   }
@@ -228,7 +229,7 @@ export function autosaveFailureMessage(error?: string | null): string {
     case 'externally-modified':
       return externallyModifiedLine(error ?? '');
     case 'read-only-file':
-      return i18n.t('banners.autosave.readOnlyFile');
+      return i18n.t(isReadOnlyFileAwaitingUpgrade() ? 'banners.autosave.readOnlyOlderFormat' : 'banners.autosave.readOnlyFile');
     default:
       return error ?? i18n.t('banners.autosave.genericFailure');
   }

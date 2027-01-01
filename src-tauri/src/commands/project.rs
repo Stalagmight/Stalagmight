@@ -135,9 +135,48 @@ pub fn has_unsaved_changes(state: State<'_, AppState>) -> bool {
 /// 6.4); `None` when it is editable as far as the file is concerned. A peek,
 /// like [`history_discarded`]: the condition lasts as long as the project is
 /// open, and edits, undo and saves are refused with `READ_ONLY_FILE: ...`.
+/// An older-format project waiting for its upgrade is read-only too: the
+/// view then carries what its upgrade prompt shows.
 #[tauri::command]
-pub fn project_read_only_reason(state: State<'_, AppState>) -> Option<String> {
-    state.read_only_reason()
+pub fn project_read_only_reason(
+    state: State<'_, AppState>,
+) -> Option<crate::core::ReadOnlyReasonView> {
+    state.read_only_reason_view()
+}
+
+/// [`project_read_only_reason`] after asking the linked SpeleoDB server
+/// whether it accepts the new format, for a project that waits for that.
+/// Async + `spawn_blocking`: the ask is a network round trip.
+#[tauri::command]
+pub async fn check_format_upgrade(
+    app: tauri::AppHandle,
+) -> Result<Option<crate::core::ReadOnlyReasonView>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>().inner().check_format_upgrade()
+    })
+    .await
+    .map_err(|e| format!("Upgrade check failed: {e}"))
+}
+
+/// Accept the upgrade of the open older-format project: its original is kept
+/// in the backups folder, the project becomes editable, and it is saved in
+/// the new format (`saved` says how that went). Refused with
+/// `UPGRADE_REFUSED: ...` when the conversion left a difference it cannot
+/// explain and `acknowledge_mismatch` is false, or when it is linked to
+/// SpeleoDB and the server has not said it accepts the new format.
+/// Async + `spawn_blocking`: the keep and the save are disk I/O.
+#[tauri::command]
+pub async fn accept_format_upgrade(
+    app: tauri::AppHandle,
+    acknowledge_mismatch: bool,
+) -> Result<crate::core::AcceptedFormatUpgrade, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .inner()
+            .accept_format_upgrade(acknowledge_mismatch)
+    })
+    .await
+    .map_err(|e| format!("Upgrade failed: {e}"))?
 }
 
 /// Whether the open project's file on disk is still a 0.6.0 file: opened

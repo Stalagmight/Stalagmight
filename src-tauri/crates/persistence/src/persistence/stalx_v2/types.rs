@@ -205,10 +205,45 @@ pub struct ReadOnly {
     pub unknown_content: Vec<String>,
     /// How many unknown keys or values were found in all.
     pub unknown_content_total: usize,
+    /// Set instead of the above for a file in the older format, converted in
+    /// memory and read-only until the user accepts its upgrade.
+    pub awaiting_upgrade: Option<AwaitingUpgrade>,
+}
+
+/// An older-format file waiting for the user to accept its upgrade: nothing
+/// is written until then.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AwaitingUpgrade {
+    /// What the conversion's own check could not explain, in words; `None`
+    /// when every difference is explained.
+    pub mismatch: Option<String>,
+    /// Linked to SpeleoDB: it may upgrade only once the server accepts
+    /// version 2.
+    pub held_by_speleodb: bool,
+}
+
+impl ReadOnly {
+    /// The reason of an older-format file awaiting its upgrade.
+    pub fn awaiting(upgrade: AwaitingUpgrade) -> Self {
+        Self {
+            awaiting_upgrade: Some(upgrade),
+            ..Self::default()
+        }
+    }
 }
 
 impl fmt::Display for ReadOnly {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(upgrade) = &self.awaiting_upgrade {
+            f.write_str("in an older format, awaiting upgrade")?;
+            if let Some(mismatch) = &upgrade.mismatch {
+                write!(f, "; {mismatch}")?;
+            }
+            if upgrade.held_by_speleodb {
+                f.write_str("; it is linked to SpeleoDB")?;
+            }
+            return Ok(());
+        }
         f.write_str("made with a newer Stalagmight")?;
         if !self.unknown_features.is_empty() {
             write!(

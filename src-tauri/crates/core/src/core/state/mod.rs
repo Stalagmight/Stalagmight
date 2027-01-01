@@ -21,6 +21,21 @@ mod display_settings;
 pub mod dive_plan;
 mod edit_admission;
 pub mod export_views;
+mod format_upgrade;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod format_upgrade_probe_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod format_upgrade_tests;
 mod import_classify;
 mod import_closure_archive;
 mod import_funnel;
@@ -734,6 +749,9 @@ mod tests_support;
 pub use app_state::AppState;
 pub use command_import::VirtualShotMode;
 pub use conversion_notice::{ConversionFile, ConversionNoticeView, ConversionSource};
+pub use format_upgrade::{
+    AcceptedFormatUpgrade, FormatUpgradeView, ReadOnlyReasonView, UPGRADE_REFUSED_CODE,
+};
 pub use open_file::{
     EXTERNALLY_MODIFIED_CODE, FILE_EXISTS_MARKER, FILE_MISSING_MARKER, READ_ONLY_FILE_CODE,
 };

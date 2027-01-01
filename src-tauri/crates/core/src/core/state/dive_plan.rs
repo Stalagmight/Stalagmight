@@ -42,7 +42,7 @@
 //! The record parity lives only in memory (a version 2 file has no place for it), so
 //! [`AppState::upgrade_dive_plan_anchors`] rewrites a migrated project's 0.6.0 pins in the
 //! station-graph form while the parity is still known. It runs on every write that upgrades
-//! the `.stalx`: the upgrading save, and a Recents rename or a SpeleoDB link strip of a closed
+//! the `.stalx`: the upgrading save, and a SpeleoDB link strip of a closed
 //! legacy file ([`upgrade_dive_plan_anchors_beside`]). Without it, a 0.6.0 one-neighbour pin on a line reversed
 //! after the pin was saved lands one station off once the upgraded file is reopened.
 //!
@@ -851,7 +851,7 @@ pub(super) fn copy_dive_plans(from: &Path, to: &Path, project: &Project) -> Resu
 }
 
 /// Rewrite the 0.6.0 anchors of the `.plnx` beside a legacy file that is upgraded to
-/// version 2 while it is CLOSED (a Recents rename, a SpeleoDB link strip): the
+/// version 2 while it is CLOSED (a SpeleoDB link strip): the
 /// [`AppState::upgrade_dive_plan_anchors`] of the upgrading save, against the project
 /// that write holds and the record parity its migration carried (review finding
 /// D-migration-upgrade-4). Without it a 0.6.0 one-neighbour pin on a line reversed after

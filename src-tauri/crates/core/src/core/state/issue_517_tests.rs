@@ -213,6 +213,7 @@ fn a_forged_current_stamp_over_pre_v8_tables_does_not_erase_the_ignore_list() {
     );
 
     let state = open(&path);
+    state.upgrade_if_awaiting();
     let live = ignores_in_memory(&state);
     assert_eq!(live.len(), 1, "the open must keep the ignore");
     assert_eq!(live[0].shot, seeded.shot_uuid);
@@ -256,6 +257,7 @@ fn hostile_ignore_values_never_make_a_legacy_project_unsaveable() {
     );
 
     let state = open(&path);
+    state.upgrade_if_awaiting();
     let live = ignores_in_memory(&state);
     assert!(
         live.iter()
@@ -313,6 +315,7 @@ fn an_unwritable_unstamped_pre_v8_file_keeps_its_ignores_through_a_save_as() {
     }
 
     let state = open(&source);
+    state.upgrade_if_awaiting();
     let dest = temp.path().join("copy.stalx");
     let saved = state.execute(Command::SaveProject {
         path: Some(dest.clone()),

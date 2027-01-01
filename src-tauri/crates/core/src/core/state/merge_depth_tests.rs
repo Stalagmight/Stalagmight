@@ -117,6 +117,7 @@ fn the_previewed_merged_depth_is_the_one_the_merge_and_0_6_0_make() {
     assert!((z_060 - 34.0 / 3.0).abs() < TOL, "{z_060}");
 
     let state = open(&path);
+    state.upgrade_if_awaiting();
     let (c0, b1) = (StationRef::new(c, 0), StationRef::new(b, 1));
     let check = state.check_merge_connectivity(c0, b1).expect("a check");
     assert!(check.can_merge);

@@ -1860,6 +1860,7 @@ impl Fuzzer {
                 "the legacy origin did not open: {:?}",
                 opened.error
             );
+            fuzzer.state.upgrade_if_awaiting();
             fuzzer.temp = Some(dir);
         } else {
             build_project(&fuzzer.state, &mut fuzzer.rng, closures);

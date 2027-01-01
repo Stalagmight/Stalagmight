@@ -25,6 +25,8 @@ import QuitWaitDialog from './components/Dialogs/QuitWaitDialog';
 import SpeleoSignOutDialog from './components/Dialogs/SpeleoSignOutDialog';
 import ExitConfirmDialog from './components/Dialogs/ExitConfirmDialog';
 import SpeleoReleaseFailedDialog from './components/Dialogs/SpeleoReleaseFailedDialog';
+import FormatUpgradeDialog from './components/Dialogs/FormatUpgradeDialog';
+import { FormatUpgradeBanner } from './components/FormatUpgradeBanner';
 import { isDroppableFilePath } from './utils/fileDialogs';
 import { useBeforeUnload, useLoadingProgress, useTheme, useSyntacticHighlighting, useWarningsAutoDisplay, useNetworkStatus, useUiScale, useAppUpdate, useHelpMenu } from './hooks';
 import { useOnboarding } from './hooks/useOnboarding';
@@ -67,6 +69,7 @@ function App() {
   const checkHistoryDiscarded = useProjectStore((s) => s.checkHistoryDiscarded);
   const dismissHistoryDiscarded = useProjectStore((s) => s.dismissHistoryDiscarded);
   const fileReadOnlyReason = useProjectStore((s) => s.fileReadOnlyReason);
+  const awaitingFormatUpgrade = useProjectStore((s) => s.formatUpgrade !== null);
   const conversionNotice = useProjectStore((s) => s.conversionNotice);
   const checkFileStatus = useProjectStore((s) => s.checkFileStatus);
   const dismissConversionNotice = useProjectStore((s) => s.dismissConversionNotice);
@@ -591,7 +594,7 @@ function App() {
           gated (useEditingBlocked). An ongoing condition with nothing to do
           here but update, so a banner with no button and no dismiss: it stays
           as long as the project is open, like the reason. */}
-      {fileReadOnlyReason !== null && project && !loading.isLoading && (
+      {fileReadOnlyReason !== null && !awaitingFormatUpgrade && project && !loading.isLoading && (
         <div
           className="bg-warning-10 border-b border-warning-20 px-4 py-2 flex items-center gap-3 text-sm"
           role="status"
@@ -610,6 +613,10 @@ function App() {
           </span>
         </div>
       )}
+
+      {/* An older-format project: read-only until the user upgrades it, with
+          the Upgrade button, then the kept original with Show. */}
+      {project && !loading.isLoading && <FormatUpgradeBanner />}
 
       {/* Conversion notice (plan 7.2.10, demo issue I-5): an old-format
           (SQLite) file whose conversion changed what a line shows. The backend
@@ -703,6 +710,7 @@ function App() {
 
       {/* Dialogs */}
       {activeDialog === 'import' && <ImportDialog />}
+      {activeDialog === 'format-upgrade' && <FormatUpgradeDialog />}
       {activeDialog === 'new-project' && <NewProjectDialog />}
       {activeDialog === 'open-from-speleodb' && <OpenFromSpeleoDbDialog />}
       {activeDialog === 'publish-to-speleodb' && <PublishToSpeleoDbDialog />}

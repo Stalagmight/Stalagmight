@@ -846,6 +846,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
             unknown_features,
             unknown_content: std::mem::take(&mut state.ctx.unknown),
             unknown_content_total: state.ctx.unknown_total,
+            awaiting_upgrade: None,
         });
     }
     Ok(RawDoc {

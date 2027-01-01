@@ -392,8 +392,8 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if file.extras.read_only.is_some() {
             return CommandResult::failure(format!(
-                "{READ_ONLY_FILE_CODE}: this project was made with a newer Stalagmight; \
-                 it is open read-only and cannot be saved"
+                "{READ_ONLY_FILE_CODE}: {}; it is open read-only and cannot be saved",
+                super::format_upgrade::read_only_clause(&file)
             ));
         }
         // The first implicit save of a project never written (a deferred new
@@ -450,6 +450,11 @@ impl AppState {
         extras.history = self.history_to_persist(&file);
         let expected_fp = file.fingerprint.clone();
         let older = file.origin == FileOrigin::Legacy || file.upgrade_pending;
+        let converted_from = if file.origin == FileOrigin::Legacy {
+            super::ConversionSource::OldFormat
+        } else {
+            super::ConversionSource::EarlierVersion2
+        };
         // Release `file` before encoding and disk I/O (while still holding
         // `file_io_lock`) so mid-save display toggles never wait on CPU-bound
         // serialization or fsync and follow up cleanly after the save.
@@ -622,6 +627,7 @@ impl AppState {
         }
         let mut result = CommandResult::success();
         result.saved_path = Some(target.display().to_string());
+        result.legacy_converted_from = converted.map(|_| converted_from);
         result.legacy_converted = converted;
         result.speleodb_unpushed_cleared = mark_cleared.then_some(true);
         result

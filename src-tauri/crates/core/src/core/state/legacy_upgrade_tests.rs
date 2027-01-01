@@ -44,8 +44,8 @@ use tempfile::TempDir;
 use super::legacy_upgrade::{settled_bytes, Step, KILL_AT};
 use super::project_io::upgrade_backup_dir;
 use super::robustness_kit::{
-    canonical, canonical_snapshot, entries, first_difference, open_fresh, panic_text, write_legacy,
-    Rng,
+    canonical, canonical_snapshot, entries, first_difference, open_fresh, open_upgraded,
+    panic_text, write_legacy, Rng,
 };
 use super::speleodb_sidecars::{has_hot_journal, sidecar_path};
 use super::AppState;
@@ -259,7 +259,7 @@ impl Original {
         } else {
             original.main.clone()
         };
-        let state = open_fresh(&path)?;
+        let state = open_upgraded(&path)?;
         original.survey = canonical_snapshot(&state);
         let saved = state.save_project(None).success;
         drop(state);
@@ -442,9 +442,15 @@ fn inspect(
         }
     }
 
-    // Recovery forward: the next open and save leave everything clean.
+    // Recovery forward: the next open, its accepted upgrade and the save
+    // leave everything clean.
     match open_fresh(destination) {
         Some(state) => {
+            if state.format_upgrade_status().is_some() {
+                if let Err(e) = state.keep_for_upgrade(true) {
+                    problems.push(label(&format!("the upgrade was not accepted: {e}")));
+                }
+            }
             let saved = state.save_project(None);
             if saved.success {
                 let left: Vec<String> = destination
@@ -699,6 +705,11 @@ fn kill_real_upgrade(seed: u32, original: &Original, step: Step) -> (bool, Vec<S
     let Some(state) = open_fresh(&destination) else {
         return (false, vec![label("the original would not open")]);
     };
+    // The save's own keep is what this kills, so the copy the accept kept goes
+    // first, as when the backups folder was cleared before the save.
+    if let Some(kept) = state.accept_upgrade() {
+        std::fs::remove_file(kept).unwrap();
+    }
     KILL_AT.with(|kill| kill.set(Some(step)));
     let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.save_project(None)));
     KILL_AT.with(|kill| kill.set(None));
@@ -889,7 +900,7 @@ fn a_completed_upgrade_keeps_the_whole_original_and_leaves_no_sidecar() {
         let path = original
             .place(dir.path(), &format!("{stem}.stalx"))
             .unwrap();
-        let state = open_fresh(&path).unwrap();
+        let state = open_upgraded(&path).unwrap();
         assert!(state.save_project(None).success, "{}", kind.id());
         drop(state);
 
@@ -949,7 +960,7 @@ fn a_failed_upgrade_leaves_the_original_whole_and_the_next_save_works() {
         let path = original
             .place(dir.path(), &format!("{stem}.stalx"))
             .unwrap();
-        let state = open_fresh(&path).unwrap();
+        let state = open_upgraded(&path).unwrap();
         let survey = canonical_snapshot(&state);
         // The write cannot stage its temp.
         let temp = stalx_v2::temp_path(&path);
@@ -971,9 +982,10 @@ fn a_failed_upgrade_leaves_the_original_whole_and_the_next_save_works() {
             );
         }
         assert_eq!(opened_as(&path).as_deref(), Ok(survey.as_str()));
-        assert!(
-            kept_originals(&stem).is_empty(),
-            "{}: a failed upgrade keeps no backup while the original is whole",
+        assert_eq!(
+            kept_originals(&stem).len(),
+            1,
+            "{}: the copy the accept kept stays, and the failed write adds none",
             kind.id()
         );
 
@@ -1002,7 +1014,7 @@ fn an_original_restored_and_saved_again_is_kept_once() {
         let path = original
             .place(dir.path(), &format!("{stem}.stalx"))
             .unwrap();
-        let state = open_fresh(&path).unwrap();
+        let state = open_upgraded(&path).unwrap();
         assert!(state.save_project(None).success, "{}", kind.id());
         drop(state);
         let first = kept_originals(&stem);
@@ -1015,7 +1027,7 @@ fn an_original_restored_and_saved_again_is_kept_once() {
         assert_eq!(std::fs::read(&path).unwrap(), original.settled);
 
         // The write fails (its temp cannot be staged): the earlier copy stays.
-        let state = open_fresh(&path).unwrap();
+        let state = open_upgraded(&path).unwrap();
         let temp = stalx_v2::temp_path(&path);
         std::fs::create_dir_all(&temp).unwrap();
         assert!(!state.save_project(None).success, "{}", kind.id());
@@ -1058,12 +1070,12 @@ fn a_different_original_is_kept_beside_the_first() {
     let stem = unique_stem("different-again");
     let path = dir.path().join(format!("{stem}.stalx"));
     write_legacy(&path, &mut Rng::new(31), "First");
-    let state = open_fresh(&path).unwrap();
+    let state = open_upgraded(&path).unwrap();
     assert!(state.save_project(None).success);
     drop(state);
     write_legacy(&path, &mut Rng::new(32), "Second");
     let second = std::fs::read(&path).unwrap();
-    let state = open_fresh(&path).unwrap();
+    let state = open_upgraded(&path).unwrap();
     assert!(state.save_project(None).success);
 
     let kept = kept_originals(&stem);
@@ -1084,7 +1096,7 @@ fn an_upgrade_over_a_changed_original_writes_nothing_until_overwrite() {
     let path = original
         .place(dir.path(), &format!("{stem}.stalx"))
         .unwrap();
-    let state = open_fresh(&path).unwrap();
+    let state = open_upgraded(&path).unwrap();
     // Another program rolled the journal back and stopped before deleting it.
     std::fs::write(&path, &original.settled).unwrap();
     let journal = sidecar_path(&path, "-journal");
@@ -1105,7 +1117,7 @@ fn an_upgrade_over_a_changed_original_writes_nothing_until_overwrite() {
     assert_eq!(std::fs::read(&path).unwrap(), original.settled);
     assert_eq!(std::fs::read(&journal).unwrap(), journal_bytes);
     assert_eq!(entries(dir.path()).len(), 2, "{:?}", entries(dir.path()));
-    assert!(kept_originals(&stem).is_empty());
+    assert_eq!(kept_originals(&stem).len(), 1, "only the accept's copy");
 
     let overwritten = state.save_project_overwriting(None);
 
@@ -1131,7 +1143,7 @@ fn a_damaged_pair_is_never_replaced() {
     let path = original
         .place(dir.path(), &format!("{stem}.stalx"))
         .unwrap();
-    let state = open_fresh(&path).unwrap();
+    let state = open_upgraded(&path).unwrap();
     let mut damaged = original.main.clone();
     damaged[100] ^= 1;
     std::fs::write(&path, &damaged).unwrap();
@@ -1151,7 +1163,11 @@ fn a_damaged_pair_is_never_replaced() {
         journal_bytes
     );
     assert_eq!(entries(dir.path()).len(), 2, "{:?}", entries(dir.path()));
-    assert!(kept_originals(&stem).is_empty());
+    assert_eq!(
+        kept_originals(&stem).len(),
+        1,
+        "only the copy the accept kept before the damage"
+    );
     let elsewhere = dir.path().join(format!("{stem}-copy.stalx"));
     assert!(state.save_project(Some(elsewhere.clone())).success);
     assert_eq!(
@@ -1207,7 +1223,7 @@ fn on_write_protected_media_an_upgrade_changes_nothing() {
                 (name, bytes)
             })
             .collect();
-        let state = open_fresh(&path).unwrap();
+        let state = open_upgraded(&path).unwrap();
         if !make_read_only(&media, 0o555) {
             eprintln!("skipped: this user can write to a 0o555 folder");
             return;
@@ -1235,7 +1251,12 @@ fn on_write_protected_media_an_upgrade_changes_nothing() {
             })
             .collect();
         assert!(after == before, "{}: the media changed", kind.id());
-        assert!(kept_originals(&stem).is_empty(), "{}", kind.id());
+        assert_eq!(
+            kept_originals(&stem).len(),
+            1,
+            "{}: only the accept's copy",
+            kind.id()
+        );
         forget_backups(&stem);
     }
 }
@@ -1257,7 +1278,7 @@ fn a_write_protected_original_upgrades_whole() {
             .place(dir.path(), &format!("{stem}.stalx"))
             .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
-        let state = open_fresh(&path).unwrap();
+        let state = open_upgraded(&path).unwrap();
 
         let saved = state.save_project(None);
 
@@ -1278,10 +1299,11 @@ fn a_write_protected_original_upgrades_whole() {
     }
 }
 
-/// A Recents rename of a closed legacy file goes through the same upgrade:
-/// the survey the open shows, renamed, and the whole original kept.
+/// A Recents rename of a closed legacy file is refused, and a hot original
+/// stays exactly as it was, its journal or WAL beside it: only the user's
+/// Upgrade may finish and replace it.
 #[test]
-fn a_recents_rename_of_a_hot_original_keeps_its_survey() {
+fn a_recents_rename_of_a_hot_original_leaves_it_as_it_was() {
     let _config = isolated_config();
     for kind in [Kind::HotJournal, Kind::Wal] {
         let original = Original::build(9, kind).unwrap();
@@ -1290,35 +1312,16 @@ fn a_recents_rename_of_a_hot_original_keeps_its_survey() {
         let path = original
             .place(dir.path(), &format!("{stem}.stalx"))
             .unwrap();
+        let before = entries(dir.path());
+        let bytes = std::fs::read(&path).unwrap();
         let state = AppState::new().unwrap();
 
         let renamed = state.set_project_name_for_path(path.clone(), "Renamed".to_string());
 
-        assert!(renamed.success, "{}: {:?}", kind.id(), renamed.error);
-        assert_eq!(
-            entries(dir.path()),
-            [format!("{stem}.stalx")],
-            "{}",
-            kind.id()
-        );
-        let decode = |bytes: &[u8]| {
-            stalx_v2::decode(bytes, &DecodeOptions::default())
-                .unwrap()
-                .project
-        };
-        let mut project = decode(&std::fs::read(&path).unwrap());
-        assert_eq!(project.name, "Renamed");
-        project.name = decode(&original.upgraded).name;
-        let found = canonical(&project);
-        assert!(
-            found == original.upgraded_survey,
-            "{}: the renamed file is another survey: {}",
-            kind.id(),
-            first_difference(&original.upgraded_survey, &found)
-        );
-        let kept = kept_originals(&stem);
-        assert_eq!(kept.len(), 1, "{}", kind.id());
-        assert_eq!(opened_as(&kept[0]).as_deref(), Ok(original.survey.as_str()));
+        assert!(!renamed.success, "{}", kind.id());
+        assert_eq!(entries(dir.path()), before, "{}", kind.id());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{}", kind.id());
+        assert!(kept_originals(&stem).is_empty(), "{}", kind.id());
         forget_backups(&stem);
     }
 }
@@ -1349,6 +1352,7 @@ fn a_legacy_file_over_the_version_2_cap_still_opens_and_upgrades() {
     let state = AppState::new().unwrap();
     let opened = state.execute(crate::core::Command::OpenProject { path: path.clone() });
     assert!(opened.success, "the open: {:?}", opened.error);
+    state.accept_upgrade();
     let saved = state.save_project(None);
     assert!(saved.success, "the upgrading save: {:?}", saved.error);
     drop(state);
@@ -1370,7 +1374,7 @@ fn same_named_projects_in_different_folders_keep_separate_originals() {
     let paths = [one.path(), two.path()].map(|dir| dir.join(format!("{stem}.stalx")));
     for (i, path) in paths.iter().enumerate() {
         write_legacy(path, &mut Rng::new(11 + i as u32), "Legacy");
-        let state = open_fresh(path).unwrap();
+        let state = open_upgraded(path).unwrap();
         assert!(state.save_project(None).success, "upgrade {i}");
     }
     let offered: Vec<Vec<PathBuf>> = paths
@@ -1432,6 +1436,7 @@ fn the_app_open_rolls_a_hot_journal_back_before_the_first_save() {
         Ok(original.survey.as_str()),
         "into the survey 0.6.0 committed"
     );
+    state.accept_upgrade();
     assert!(state.save_project(None).success);
     assert_eq!(entries(dir.path()), [format!("{stem}.stalx")]);
     let kept = kept_originals(&stem);
@@ -1489,6 +1494,7 @@ fn long_utf8_stem_upgrades_creates_discoverable_backup_and_restores() {
         path: path_a.clone(),
     });
     assert!(opened.success, "open failed: {:?}", opened.error);
+    state.accept_upgrade();
     let saved = state.save_project(None);
     assert!(saved.success, "upgrading save failed: {:?}", saved.error);
     drop(state);
@@ -1547,6 +1553,7 @@ fn long_utf8_stem_upgrades_creates_discoverable_backup_and_restores() {
         "near-max open failed: {:?}",
         near_opened.error
     );
+    near_state.accept_upgrade();
     let near_saved = near_state.save_project(None);
     assert!(
         near_saved.success,
@@ -1596,6 +1603,7 @@ fn long_utf8_stem_upgrades_creates_discoverable_backup_and_restores() {
         "hot long open failed: {:?}",
         hot_open.error
     );
+    hot_state.accept_upgrade();
     let hot_save = hot_state.save_project(None);
     assert!(
         hot_save.success,

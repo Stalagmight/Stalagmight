@@ -1893,8 +1893,41 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       //   (`legacy_converted`: `saved` to the open file, `saved_as_new_file`
       //   elsewhere), once, as the backend does; until then
       //   `project_file_is_legacy` answers true (the status bar's old format).
+      // - __MOCK_SET_AWAITING_UPGRADE__(view): the open project is a 0.6.0 file
+      //   waiting for the user's upgrade (a partial FormatUpgradeView: a
+      //   `mismatch`, `held_by_speleodb`, `can_upgrade`). It is a legacy
+      //   origin too; `project_read_only_reason` answers the prompt's view,
+      //   saves are refused with `READ_ONLY_FILE: ...` and
+      //   `accept_format_upgrade` refuses as the backend does or makes it
+      //   editable and saves it (calls in `__MOCK_ACCEPT_FORMAT_UPGRADE_CALLS__`).
+      //   __MOCK_SET_SPELEODB_ACCEPTS_V2__(true): the next `check_format_upgrade`
+      //   finds the linked server accepting the new format.
+      //   __MOCK_SET_UPGRADE_SAVE_ERROR__(error): the accept's save fails so.
       let mockExternallyModified: boolean | 'missing' | 'exists' = false;
       let mockReadOnlyReason: string | null = null;
+      let mockAwaitingUpgrade: {
+        mismatch: string | null;
+        held_by_speleodb: boolean;
+        can_upgrade: boolean;
+        backups_dir: string | null;
+      } | null = null;
+      const mockAcceptFormatUpgradeCalls: Array<{ acknowledgeMismatch: boolean }> = [];
+      let mockSpeleoAcceptsV2 = false;
+      let mockUpgradeSaveError: string | null = null;
+      (window as unknown as Record<string, unknown>).__MOCK_SET_SPELEODB_ACCEPTS_V2__ = (on: boolean) => {
+        mockSpeleoAcceptsV2 = !!on;
+      };
+      (window as unknown as Record<string, unknown>).__MOCK_SET_UPGRADE_SAVE_ERROR__ = (error: string | null) => {
+        mockUpgradeSaveError = error;
+      };
+      (window as unknown as Record<string, unknown>).__MOCK_ACCEPT_FORMAT_UPGRADE_CALLS__ = mockAcceptFormatUpgradeCalls;
+      // Why the open file is read-only, in the backend's words, or null.
+      const mockReadOnlyText = (): string | null =>
+        mockAwaitingUpgrade !== null ? 'in an older format, awaiting upgrade' : mockReadOnlyReason;
+      const mockReadOnlyClause = (): string =>
+        mockAwaitingUpgrade !== null
+          ? 'this project is in an older format and has not been upgraded yet'
+          : 'this project was made with a newer Stalagmight';
       let mockConversionNotice: unknown = null;
       let mockLegacyOrigin = false;
       let mockConversionUnsaved = false;
@@ -1922,6 +1955,19 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       };
       (window as unknown as Record<string, unknown>).__MOCK_SET_LEGACY_ORIGIN__ = (on: boolean) => {
         mockLegacyOrigin = !!on;
+      };
+      (window as unknown as Record<string, unknown>).__MOCK_SET_AWAITING_UPGRADE__ = (
+        view: { mismatch?: string | null; held_by_speleodb?: boolean; can_upgrade?: boolean } | null,
+      ) => {
+        mockAwaitingUpgrade = view
+          ? {
+              mismatch: view.mismatch ?? null,
+              held_by_speleodb: view.held_by_speleodb ?? false,
+              can_upgrade: view.can_upgrade ?? !view.held_by_speleodb,
+              backups_dir: '/mock/backups',
+            }
+          : null;
+        if (view) mockLegacyOrigin = true;
       };
       (window as unknown as Record<string, unknown>).__MOCK_GET_SAVE_CALLS__ = () => [...mockSaveCalls];
 
@@ -2886,12 +2932,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'save_project':
           case 'save_project_overwriting': {
             mockSaveCalls.push({ command: cmd, path: (args?.path as string | null | undefined) ?? null });
-            // A file made with a newer Stalagmight never takes a body save
-            // (plan 6.4), Overwrite or not.
-            if (mockReadOnlyReason !== null) {
+            // A file made with a newer Stalagmight, or an older one waiting
+            // for its upgrade, never takes a body save, Overwrite or not.
+            if (mockReadOnlyText() !== null) {
               return {
                 success: false,
-                error: 'READ_ONLY_FILE: this project was made with a newer Stalagmight; it is open read-only and cannot be saved',
+                error: `READ_ONLY_FILE: ${mockReadOnlyClause()}; it is open read-only and cannot be saved`,
                 warnings: [],
                 line_ids: [],
               };
@@ -6617,9 +6663,55 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return notice;
           }
 
-          case 'project_read_only_reason':
+          case 'project_read_only_reason': {
             // A peek: the condition lasts as long as the project is open.
-            return mockReadOnlyReason;
+            const text = mockReadOnlyText();
+            return text === null ? null : { text, awaiting_upgrade: mockAwaitingUpgrade };
+          }
+
+          case 'check_format_upgrade': {
+            if (mockSpeleoAcceptsV2 && mockAwaitingUpgrade?.held_by_speleodb) {
+              mockAwaitingUpgrade = { ...mockAwaitingUpgrade, can_upgrade: true };
+            }
+            const text = mockReadOnlyText();
+            return text === null ? null : { text, awaiting_upgrade: mockAwaitingUpgrade };
+          }
+
+          case 'accept_format_upgrade': {
+            const acknowledgeMismatch = args?.acknowledgeMismatch === true;
+            mockAcceptFormatUpgradeCalls.push({ acknowledgeMismatch });
+            const awaiting = mockAwaitingUpgrade;
+            if (awaiting === null) {
+              throw new Error('UPGRADE_REFUSED: the open project is not waiting for an upgrade');
+            }
+            if (awaiting.mismatch !== null && !acknowledgeMismatch) {
+              throw new Error('UPGRADE_REFUSED: the conversion found differences it cannot explain; the upgrade needs Upgrade anyway');
+            }
+            if (awaiting.held_by_speleodb && !awaiting.can_upgrade) {
+              throw new Error('UPGRADE_REFUSED: the project is linked to SpeleoDB, which has not said it accepts the new format yet');
+            }
+            mockAwaitingUpgrade = null;
+            const name = (projectPath ?? 'project.stalx').split(/[\\/]/).pop() ?? 'project.stalx';
+            // The accept saves through the normal save, which converts the file.
+            mockSaveCalls.push({ command: 'accept_format_upgrade', path: null });
+            const saveError = mockUpgradeSaveError;
+            if (saveError === null) mockLegacyOrigin = false;
+            return {
+              kept_path: `/mock/backups/${name.replace(/\.stalx$/, '')}.mock.pre-v2.stalx`,
+              saved:
+                saveError === null
+                  ? {
+                      success: true,
+                      saved_path: projectPath,
+                      error: null,
+                      warnings: [],
+                      line_ids: [],
+                      legacy_converted: 'saved',
+                      legacy_converted_from: 'old_format',
+                    }
+                  : { success: false, error: saveError, warnings: [], line_ids: [] },
+            };
+          }
 
           case 'project_file_is_legacy':
             // A peek: the file on disk stays the 0.6.0 file until a save
@@ -6630,9 +6722,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'unresolve_warning':
             // Mirror AppState::guard_ignore: a newer-format read-only file
             // refuses every ignore change without dirtying the project.
-            if (mockReadOnlyReason !== null) {
+            if (mockReadOnlyText() !== null) {
               throw new Error(
-                'READ_ONLY_FILE: warning change is disabled: this project was made with a newer Stalagmight and is open read-only'
+                `READ_ONLY_FILE: warning change is disabled: ${mockReadOnlyClause()} and is open read-only`
               );
             }
             // A warning ignore is survey content on the station graph: it marks
@@ -6648,7 +6740,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // the frontend itself); a save clears it, and so do a close and an
             // open (the flag belongs to the open project). A survey the open of
             // a 0.6.0 file changed counts until a save converts the file.
-            return mockBackendDirty || (mockConversionUnsaved && mockLegacyOrigin);
+            // Nothing counts while it waits for its upgrade: it cannot be saved.
+            return mockBackendDirty || (mockConversionUnsaved && mockLegacyOrigin && mockAwaitingUpgrade === null);
 
           case 'reload_project_full_binary': {
             // "Use the file's version": the open file read again in place of

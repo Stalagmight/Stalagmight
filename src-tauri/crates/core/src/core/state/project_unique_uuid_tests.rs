@@ -212,6 +212,7 @@ fn reopening_without_saving_derives_the_same_ids_and_a_save_persists_them() {
     let path = legacy_file(dir.path(), 3, true);
     let first = all_ids(&open(&path));
     let state = open(&path);
+    state.upgrade_if_awaiting();
     assert_eq!(
         all_ids(&state),
         first,
@@ -268,6 +269,7 @@ fn create_and_merge_renames_a_client_id_the_project_already_holds() {
     let dir = TempDir::new().unwrap();
     let path = legacy_file(dir.path(), 1, false);
     let state = open(&path);
+    state.upgrade_if_awaiting();
     assert_eq!(line_ids(&state, 0), X);
 
     let result = state.execute_create_and_merge(

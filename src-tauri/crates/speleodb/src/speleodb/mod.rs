@@ -27,6 +27,8 @@ pub mod commit_message;
 pub mod config;
 // [Track A] #186 status→action contract (pure map_status + ts-rs SpeleoDbAction).
 pub mod contract;
+// Which `.stalx` formats each server says it accepts (`X-Stalagmight-Accepts-Formats`).
+pub mod formats;
 pub mod native;
 // [F1] #210 per-endpoint traffic instrumentation (count + latency + outcome).
 pub mod metrics;

@@ -36,6 +36,16 @@ struct Server {
 }
 impl Server {
     fn replies(replies: Vec<(u16, Vec<u8>)>) -> Self {
+        Self::replies_with_headers(
+            replies
+                .into_iter()
+                .map(|(status, body)| (status, body, String::new()))
+                .collect(),
+        )
+    }
+    /// [`Self::replies`], each reply with `extra` header lines (each ending
+    /// in `\r\n`).
+    fn replies_with_headers(replies: Vec<(u16, Vec<u8>, String)>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
         listener.set_nonblocking(true).expect("nonblocking");
         let base = format!("http://{}", listener.local_addr().expect("address"));
@@ -43,7 +53,7 @@ impl Server {
         let captured = Arc::clone(&requests);
         let worker = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(30);
-            for (status, body) in replies {
+            for (status, body, extra) in replies {
                 let mut stream = loop {
                     match listener.accept() {
                         Ok((stream, _)) => break stream,
@@ -90,7 +100,7 @@ impl Server {
                 } else {
                     "application/json"
                 };
-                let header = format!("HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n",body.len());
+                let header = format!("HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nContent-Type: {content_type}\r\n{extra}Connection: close\r\n\r\n",body.len());
                 let _ = stream.write_all(header.as_bytes());
                 let _ = stream.write_all(&body);
             }
@@ -1873,4 +1883,47 @@ fn list_projection_rejects_non_canonical_uuid_spellings() {
     .expect("canonical STALAGMIGHT UUID should parse even beside non-STALAGMIGHT rows");
     assert_eq!(ok.len(), 1);
     assert_eq!(ok[0].id, "0f8fad5b-d9cb-469f-a165-70867728950e");
+}
+
+/// The capability probe reads the formats header from a successful reply,
+/// sends the token only as the bearer credential, and leaves what is known as
+/// it was on an error reply: a header-less 5xx never wipes a listed 2.
+/// Injection: record the headers before checking the status and the 503
+/// forgets the 2.
+#[test]
+fn the_formats_probe_reads_a_success_and_ignores_an_error() {
+    use super::super::formats::server_accepts;
+    let s = Server::replies_with_headers(vec![
+        (
+            200,
+            user_json().to_string().into_bytes(),
+            "X-Stalagmight-Accepts-Formats: 1,2\r\n".to_owned(),
+        ),
+        (503, b"{}".to_vec(), String::new()),
+        (200, user_json().to_string().into_bytes(), String::new()),
+    ]);
+    let listed = probe_accepted_formats(&s.base, "probe-token", false).unwrap();
+    assert_eq!(listed.into_iter().collect::<Vec<_>>(), vec![1, 2]);
+    assert!(server_accepts(&s.base, 2));
+    assert!(probe_accepted_formats(&s.base, "probe-token", false).is_err());
+    assert!(
+        server_accepts(&s.base, 2),
+        "an error reply keeps the listing"
+    );
+    assert!(probe_accepted_formats(&s.base, "probe-token", false)
+        .unwrap()
+        .is_empty());
+    assert!(
+        !server_accepts(&s.base, 2),
+        "a success without it lists nothing"
+    );
+    let requests = s.finish();
+    assert!(
+        requests[0].starts_with("GET /api/v2/user/ "),
+        "{}",
+        requests[0]
+    );
+    assert!(requests[0]
+        .to_lowercase()
+        .contains("authorization: bearer probe-token"));
 }

@@ -671,6 +671,10 @@ fn legacy_copy(dir: &Path) -> PathBuf {
     path
 }
 
+/// The upgrade waits for the user: the save before it is refused with the
+/// file untouched, accepting keeps the original at once, and the save after
+/// it upgrades the file without keeping a second copy. Injection: drop the
+/// `hold_for_upgrade` call at the commit and the first save upgrades.
 #[test]
 fn a_legacy_file_opens_in_memory_and_its_first_save_upgrades_it_with_a_backup() {
     crate::app_dirs::init_for_test();
@@ -682,10 +686,34 @@ fn a_legacy_file_opens_in_memory_and_its_first_save_upgrades_it_with_a_backup() 
     let opened = project_of(&state);
     assert!(opened.validate().is_empty());
     assert!(!opened.lines().is_empty());
-    // Nothing is written by the open, nor by a display toggle.
+    // Nothing is written by the open, nor by a display toggle, nor by a save
+    // before the user accepts the upgrade.
     state.save_display_setting("showGrid", "true").unwrap();
+    let refused = state.execute(Command::SaveProject { path: None });
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with(super::READ_ONLY_FILE_CODE),
+        "{:?}",
+        refused.error
+    );
     assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
+    let backups = super::project_io::upgrade_backup_dir().unwrap();
+    assert!(super::project_restore::kept_originals_in(&backups, &path).is_empty());
 
+    let kept = state.accept_upgrade().unwrap();
+    assert_eq!(
+        std::fs::read(&kept).unwrap(),
+        original_bytes,
+        "kept at once"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        original_bytes,
+        "nothing over it"
+    );
     let r = state.execute(Command::SaveProject { path: None });
     assert!(r.success, "{:?}", r.error);
     let upgraded = std::fs::read(&path).unwrap();
@@ -701,12 +729,11 @@ fn a_legacy_file_opens_in_memory_and_its_first_save_upgrades_it_with_a_backup() 
         Some("true"),
         "the in-memory display toggle rides the upgrading save"
     );
-    let backups = super::project_io::upgrade_backup_dir().unwrap();
-    let kept = std::fs::read_dir(&backups)
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|e| std::fs::read(e.path()).ok().as_deref() == Some(original_bytes.as_slice()));
-    assert!(kept, "the SQLite original is kept in {}", backups.display());
+    assert_eq!(
+        super::project_restore::kept_originals_in(&backups, &path),
+        vec![kept],
+        "the save keeps no second copy of the original the accept kept"
+    );
     // The upgraded file reopens to the same survey.
     let reopened = open(&path);
     assert_eq!(canonical(&project_of(&reopened)), canonical(&opened));

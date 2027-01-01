@@ -75,6 +75,15 @@ fn open(state: &AppState, path: &Path) -> Option<ConversionNoticeView> {
     state.take_conversion_notice()
 }
 
+/// The user's Upgrade up to its save; whether it left a conversion change no
+/// save has written.
+fn upgrade(state: &AppState) -> bool {
+    state
+        .keep_for_upgrade(true)
+        .expect("the upgrade is accepted");
+    state.with_file(|file| file.unsaved_conversion())
+}
+
 /// `(closures, merged stations)` of the open project.
 fn connections(state: &AppState) -> (usize, usize) {
     let guard = state.project.lock().unwrap();
@@ -98,10 +107,12 @@ fn in_isolation(test: impl FnOnce(&Path, &str)) {
     });
 }
 
-/// The torn merge is named with its gap, the project is modified, and the file
-/// stays as it was until the user saves; the save settles it for good.
-/// Injections: drop the demoted pairs in the legacy crate and there is no
-/// notice; drop `conversion_unsaved` and the open reads as unmodified.
+/// The torn merge is named with its gap, the project is modified once the
+/// user accepts the upgrade (before it nothing can be saved, so nothing is
+/// unsaved), and the file stays as it was until the user saves; the save
+/// settles it for good. Injections: drop the demoted pairs in the legacy crate
+/// and there is no notice; drop `conversion_unsaved` and the upgraded project
+/// reads as unmodified.
 #[test]
 fn a_torn_merge_is_said_and_the_project_is_modified_until_a_save() {
     in_isolation(|dir, stem| {
@@ -122,9 +133,11 @@ fn a_torn_merge_is_said_and_the_project_is_modified_until_a_save() {
         let names = notice.change_parts[0].iter().filter(|p| p.is_name());
         assert_eq!(names.count(), 2);
         assert!(notice.merges_opened);
-        assert!(notice.unsaved);
-        assert_eq!(notice.file, ConversionFile::NotYetSaved);
-        assert!(state.has_unsaved_changes(), "opens as modified");
+        assert!(!notice.unsaved, "nothing can be saved before the upgrade");
+        assert_eq!(notice.file, ConversionFile::ReadOnly);
+        assert!(!state.has_unsaved_changes());
+        assert!(upgrade(&state), "the upgrade leaves the change unsaved");
+        assert!(state.has_unsaved_changes(), "modified once upgraded");
         assert_eq!(std::fs::read(&path).unwrap(), original, "nothing written");
 
         let saved = state.save_project(None);
@@ -146,6 +159,7 @@ fn the_banners_steps_join_the_stations_again() {
     in_isolation(|dir, stem| {
         let state = AppState::new().unwrap();
         open(&state, &torn_file(dir, stem, &["Side"])).expect("a notice");
+        upgrade(&state);
         let check = || {
             let guard = state.project.lock().unwrap();
             let project = guard.as_ref().unwrap();
@@ -175,6 +189,7 @@ fn an_undone_edit_leaves_the_opens_own_change_unsaved() {
         let path = torn_file(dir, stem, &["Side"]);
         let state = AppState::new().unwrap();
         open(&state, &path).expect("a notice");
+        upgrade(&state);
         let edited = state.execute(Command::UpdateLineMetadata {
             line_id: 0,
             updates: LineUpdates {
@@ -208,7 +223,7 @@ fn a_line_the_load_moved_is_said_and_unsaved() {
             "{notice:?}"
         );
         assert!(!notice.merges_opened, "nothing to merge again");
-        assert!(notice.unsaved && state.has_unsaved_changes());
+        assert!(upgrade(&state) && state.has_unsaved_changes());
         assert_eq!(connections(&state), (0, 1), "still one merged station");
     });
 }
@@ -260,15 +275,36 @@ fn a_speleodb_copy_says_it_without_being_modified() {
     });
 }
 
-/// A closed file upgraded by a Recents rename is already saved: its next open
-/// says what changed and has nothing left to save.
+/// A closed file upgraded by a SpeleoDB link strip is already saved: its next
+/// open says what changed and has nothing left to save.
 #[test]
 fn a_closed_files_upgrade_leaves_nothing_unsaved() {
     in_isolation(|dir, stem| {
         let path = torn_file(dir, stem, &["Side"]);
+        let link = crate::models::SpeleoLink {
+            endpoint: "http://x/".to_owned(),
+            project_id: "11111111-1111-1111-1111-111111111111".to_owned(),
+            project_name: "Linked".to_owned(),
+            base_commit_sha: None,
+            has_unpushed_edits: false,
+            last_edit_at: None,
+            last_verify_at: None,
+            undo_mode: None,
+        };
+        super::stalx_fixtures::write_legacy_link_only(&path, &link);
         let state = AppState::new().unwrap();
-        let renamed = state.set_project_name_for_path(path.clone(), "Renamed".to_owned());
-        assert!(renamed.success, "{:?}", renamed.error);
+        state
+            .speleodb_remove_link_at(
+                path.clone(),
+                crate::core::loading::SpeleoManagedFile {
+                    path: path.display().to_string(),
+                    project_id: link.project_id,
+                    project_name: link.project_name,
+                    endpoint: link.endpoint,
+                    can_open_remote: true,
+                },
+            )
+            .unwrap();
         let notice = open(&state, &path).expect("the notice waited for the open");
         assert!(notice.merges_opened);
         assert_eq!(notice.file, ConversionFile::Saved);
@@ -283,6 +319,7 @@ fn an_added_file_warns_about_the_survey_it_changed() {
     in_isolation(|dir, stem| {
         let state = AppState::new().unwrap();
         assert!(open(&state, &torn_file(dir, stem, &["Side"])).is_some());
+        upgrade(&state);
         let receipt = |path: PathBuf| {
             let added = state.execute(Command::add_project_file(path));
             assert!(added.success, "{:?}", added.error);

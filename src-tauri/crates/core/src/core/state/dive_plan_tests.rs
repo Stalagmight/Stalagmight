@@ -2424,6 +2424,7 @@ mod legacy {
         };
 
         let state = open(&w.path);
+        state.upgrade_if_awaiting();
         assert_eq!(
             project_of(&state).created_at.to_rfc3339(),
             w.created_at,
@@ -2492,6 +2493,7 @@ mod legacy {
                 .id
         };
         let state = open(&w.path);
+        state.upgrade_if_awaiting();
         let saved = state.execute(Command::SaveProject { path: None });
         assert!(saved.success, "{:?}", saved.error);
         assert!(
@@ -2575,32 +2577,9 @@ mod legacy {
         );
     }
 
-    /// A Recents rename of the CLOSED 0.6.0 file upgrades it to version 2,
-    /// and rewrites its dive plans' 0.6.0 pins with the parity of the
-    /// migration it wrote, as the upgrading save does (review finding
-    /// D-migration-upgrade-4). Injection: drop `finish_closed_upgrade` from
-    /// `upgrade_and_rename` and both line-end pins land one station off.
-    #[test]
-    fn a_recents_rename_upgrade_rewrites_0_6_0_pins() {
-        crate::app_dirs::init_for_test();
-        crate::test_helpers::with_isolated_config(|| {
-            let dir = TempDir::new().unwrap();
-            let w = write_legacy(&dir);
-            let (plnx, id) = plan_on_line_ends(&w, &dir);
-            let state = AppState::new().unwrap();
-            let renamed = state.set_project_name_for_path(w.path.clone(), "Renamed".to_string());
-            assert!(renamed.success, "{:?}", renamed.error);
-            assert_eq!(
-                crate::persistence::stalx_v2::sniff(&std::fs::read(&w.path).unwrap()),
-                crate::persistence::stalx_v2::Format::V2,
-                "the rename upgraded the file"
-            );
-            assert_line_end_pins_land(&w, &plnx, id);
-        });
-    }
-
     /// Stripping the SpeleoDB link of a CLOSED 0.6.0 copy upgrades it and
-    /// rewrites its dive plans' 0.6.0 pins the same way (D-migration-upgrade-4).
+    /// rewrites its dive plans' 0.6.0 pins with the parity of the migration
+    /// it wrote, as the upgrading save does (D-migration-upgrade-4).
     /// Injection: drop `finish_closed_upgrade` from `write_strip`.
     #[test]
     fn a_link_strip_upgrade_rewrites_0_6_0_pins() {

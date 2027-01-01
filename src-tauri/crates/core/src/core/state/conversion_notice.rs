@@ -55,8 +55,8 @@ pub enum ConversionFile {
     /// keeps the original (Recent Projects, Restore an earlier copy).
     NotYetSaved,
     /// The project file is in the new format, the original kept in the
-    /// backups folder: this session's save, or a Recents rename or a SpeleoDB
-    /// link strip of the closed file before this open.
+    /// backups folder: this session's save, or a SpeleoDB link strip of the
+    /// closed file before this open.
     Saved,
     /// A Save As wrote the new format to another file; the older file is
     /// left as it was.
@@ -457,6 +457,17 @@ impl ConversionNotice {
             })
     }
 
+    /// What the conversion's own check could not explain, in words, or `None`
+    /// when every difference has a rule behind it.
+    pub(crate) fn unexplained_summary(&self) -> Option<String> {
+        (self.unexplained > 0).then(|| {
+            format!(
+                "the conversion found {} from the old version that no conversion rule explains",
+                count(self.unexplained, "difference", "differences")
+            )
+        })
+    }
+
     /// Whether the survey itself is not the one the file held: a connection
     /// changed, or a line or a station is somewhere else or nowhere. A name,
     /// a letter or a hidden comment is only shown differently.
@@ -632,8 +643,8 @@ impl ConversionNotice {
     }
 
     /// The banner's view. `saved`: the project file is already in the new
-    /// format (a closed file's Recents rename or link strip upgraded it
-    /// before this open); ignored for a downloaded revision.
+    /// format (a closed file's link strip upgraded it before this open);
+    /// ignored for a downloaded revision.
     pub(crate) fn view(&self, saved: bool) -> ConversionNoticeView {
         let mut details = Vec::new();
         let load = load_entries(&self.load);

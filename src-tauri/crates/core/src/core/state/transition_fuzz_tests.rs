@@ -1092,7 +1092,11 @@ fn start(
                 .join("../../../e2e/fixtures")
                 .join(name);
             std::fs::copy(&fixture, &path).map_err(|e| e.to_string())?;
-            Ok((open(&path)?, path, fragments))
+            // The user accepts the upgrade the open asks for, so the walk edits
+            // and saves it.
+            let state = open(&path)?;
+            state.upgrade_if_awaiting();
+            Ok((state, path, fragments))
         }
         Origin::New => {
             let state = AppState::new().map_err(|e| e.to_string())?;

@@ -711,6 +711,8 @@ fn save_twice(path: &Path) -> (Vec<u8>, Vec<u8>) {
             })
             .success
     );
+    // An older-format file is saved once the user accepts its upgrade.
+    state.upgrade_if_awaiting();
     // A save writes the file when asked, edit or not.
     let first = state.execute(Command::SaveProject { path: None });
     assert!(first.success, "{:?}", first.error);
@@ -876,7 +878,11 @@ fn a_drifted_legacy_merge_raises_the_conversion_notice_once() {
         Some("2 stations moved by up to 5.00 m"),
         "{notice:?}"
     );
-    assert_eq!(notice.file, super::ConversionFile::NotYetSaved);
+    assert_eq!(
+        notice.file,
+        super::ConversionFile::ReadOnly,
+        "nothing is saved before the upgrade is accepted"
+    );
     assert_eq!(state.take_conversion_notice(), None, "offered once");
 
     let path = dir.path().join("clean.stalx");
@@ -925,6 +931,11 @@ fn the_file_is_legacy_until_a_save_writes_the_open_project() {
     assert_eq!(state.take_conversion_notice(), None, "a silent conversion");
     assert!(state.file_is_legacy(), "still the 0.6.0 file on disk");
     assert!(!state.has_unsaved_changes());
+    state.accept_upgrade();
+    assert!(
+        state.file_is_legacy(),
+        "the accept writes only the kept copy"
+    );
     let saved = state.execute(Command::SaveProject { path: None });
     assert!(saved.success, "{:?}", saved.error);
     assert!(!state.file_is_legacy(), "the save converted it");
@@ -934,6 +945,7 @@ fn the_file_is_legacy_until_a_save_writes_the_open_project() {
     write_legacy_unchanged(&old);
     let state = open(&old);
     assert!(state.file_is_legacy());
+    state.accept_upgrade();
     let saved = state.execute(Command::SaveProject {
         path: Some(dir.path().join(format!("{stem}-new.stalx"))),
     });
