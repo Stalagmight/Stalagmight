@@ -111,6 +111,15 @@ export function useAutoSave(): AutoSaveState {
 
       // --- isDirty is true (change happened) ---
       if (isDirty) {
+        // Dismissing the failure banner is not an edit. Keep the retry visible.
+        if (
+          prevState.autosaveFailure &&
+          !state.autosaveFailure &&
+          state.project === prevState.project
+        ) {
+          return;
+        }
+
         // Guard: skip if auto-save disabled, no project, or never saved
         if (!autoSave || !filePath) return;
 

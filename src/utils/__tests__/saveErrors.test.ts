@@ -4,7 +4,9 @@ import {
   FS_PATH_TOO_LONG,
   FS_PERMISSION_DENIED,
   IGNORES_UNREADABLE,
+  SAVE_WOULD_LOSE_DATA,
   classifySaveError,
+  namesItsOwnCause,
   isPathError,
   isPermissionError,
   stripSaveErrorMarker,
@@ -49,6 +51,15 @@ describe('classifySaveError', () => {
     expect(classifySaveError(`${IGNORES_UNREADABLE}: could not read the ignore list`)).toBe(
       'ignores-unreadable'
     );
+    expect(classifySaveError(`${SAVE_WOULD_LOSE_DATA}: could not read link`)).toBe(
+      'would-lose-data'
+    );
+  });
+
+  it('distinguishes failures that name their own cause', () => {
+    expect(namesItsOwnCause('ignores-unreadable')).toBe(true);
+    expect(namesItsOwnCause('would-lose-data')).toBe(true);
+    expect(namesItsOwnCause('other')).toBe(false);
   });
 
   // [#517] The marker exists to keep this refusal out of the Review & Repair

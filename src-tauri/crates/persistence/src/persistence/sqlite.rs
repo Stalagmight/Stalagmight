@@ -561,7 +561,6 @@ mod settings;
 mod shot_credits;
 mod station_texts;
 mod undo;
-mod unknown_tables;
 mod warnings;
 mod write;
 

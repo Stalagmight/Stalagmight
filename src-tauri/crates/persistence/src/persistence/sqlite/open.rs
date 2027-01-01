@@ -216,16 +216,6 @@ impl Database {
             "open_existing: validate_foreign_keys"
         );
 
-        // The file opens, but no save may rebuild it (`unknown_tables`).
-        let unknown = db.unknown_tables()?;
-        if !unknown.is_empty() {
-            tracing::warn!(
-                tables = ?unknown,
-                purpose = "keep data another build added to the file",
-                "The file holds tables this version does not know; saving over it is refused"
-            );
-        }
-
         Ok(self)
     }
 

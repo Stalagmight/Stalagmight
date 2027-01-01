@@ -16969,6 +16969,7 @@ fn test_save_project_implicit_first_save_autorename_when_target_exists() {
         let project = guard.as_mut().unwrap();
         project.file_path = Some(existing_path.clone());
     }
+    state.set_initial_save_deferred_for_tests(true);
     {
         let mut db_guard = state.database.lock().unwrap();
         *db_guard = None;

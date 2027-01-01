@@ -36,12 +36,20 @@ export const FS_PATH_TOO_LONG = 'FS_PATH_TOO_LONG';
  */
 export const IGNORES_UNREADABLE = 'IGNORES_UNREADABLE';
 
+/**
+ * Marker for a save refused because the project's file holds data this session
+ * cannot carry over (such as an unreadable SpeleoDB link). Mirrors
+ * `SAVE_WOULD_LOSE_DATA_CODE` in `src-tauri/crates/core/src/core/loading.rs`.
+ */
+export const SAVE_WOULD_LOSE_DATA = 'SAVE_WOULD_LOSE_DATA';
+
 /** What a failed save's `CommandResult.error` says went wrong. */
 export type SaveErrorKind =
   | 'permission'
   | 'path-not-found'
   | 'path-too-long'
   | 'ignores-unreadable'
+  | 'would-lose-data'
   | 'other';
 
 /**
@@ -55,7 +63,16 @@ export function classifySaveError(error?: string | null): SaveErrorKind {
   if (error.startsWith(FS_PATH_NOT_FOUND)) return 'path-not-found';
   if (error.startsWith(FS_PATH_TOO_LONG)) return 'path-too-long';
   if (error.startsWith(IGNORES_UNREADABLE)) return 'ignores-unreadable';
+  if (error.startsWith(SAVE_WOULD_LOSE_DATA)) return 'would-lose-data';
   return 'other';
+}
+
+/**
+ * Whether the backend refused the save for a reason it names in full and Review
+ * & Repair cannot fix.
+ */
+export function namesItsOwnCause(kind: SaveErrorKind | null): boolean {
+  return kind === 'ignores-unreadable' || kind === 'would-lose-data';
 }
 
 /**

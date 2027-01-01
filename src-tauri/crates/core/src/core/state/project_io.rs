@@ -556,9 +556,9 @@ impl AppState {
         };
 
         // On the first implicit save (path omitted), avoid overwriting an existing file.
-        // Deferred new projects can reserve a canonical path; if it now exists, auto-rename.
-        let has_open_database = self.database.lock().map(|db| db.is_some()).unwrap_or(false);
-        if is_implicit_save && !has_open_database {
+        // A deferred new project only reserved its path; if a file is there now, it is
+        // someone else's, so auto-rename. Any other project owns its path.
+        if is_implicit_save && self.initial_save_deferred() {
             let candidate_path = Self::next_available_project_path(&save_path);
             if candidate_path != save_path {
                 tracing::warn!(
@@ -843,17 +843,26 @@ impl AppState {
 
         // [Track B] (#191, D-B13c) The SpeleoDB hand-off link (speleo_link) lives
         // in its own table, not the Project model, so save_project() won't carry
-        // it. The save pipeline writes a FRESH temp .stalx and atomically renames
-        // it over the destination, so without this snapshot+re-apply a local save
-        // would DROP the link entirely - silently un-remoting the project and
-        // clearing has_unpushed_edits (exactly the "local save NEVER clears the
-        // dirty bit" invariant). Snapshot it here and re-apply to the fresh file
-        // below. base_commit_sha + the dirty bit are carried verbatim.
+        // it. Refuse the save if the link cannot be read: "cannot tell" is not "not linked".
         let speleo_link = {
             let db_guard = self.database.lock().unwrap_or_else(|e| e.into_inner());
-            db_guard
-                .as_ref()
-                .and_then(|db| db.load_speleo_link().ok().flatten())
+            match db_guard.as_ref().map(|db| db.load_speleo_link()) {
+                Some(Ok(link)) => link,
+                Some(Err(e)) => {
+                    tracing::error!(
+                        error = %e,
+                        purpose = "carry SpeleoDB hand-off link across save",
+                        "Refused to save: speleo_link could not be read"
+                    );
+                    return CommandResult::failure(format!(
+                        "{}: Can't save: whether this project is linked to SpeleoDB could not be \
+                         read ({}). Nothing was written - the file on disk is unchanged.",
+                        crate::core::loading::SAVE_WOULD_LOSE_DATA_CODE,
+                        crate::core::loading::clamp_quoted_error(&e.to_string()),
+                    ));
+                }
+                None => None,
+            }
         };
 
         // Save a Copy: an EXPLICIT destination on a SpeleoDB-managed project does
@@ -979,11 +988,9 @@ impl AppState {
         // Carry over resolved (ignored) warnings so they survive the save.
         if !resolved_warnings.is_empty() {
             if let Err(e) = db.save_resolved_warnings_bulk(&resolved_warnings) {
-                tracing::warn!(
-                    error = %e,
-                    purpose = "preserve resolved warnings on save",
-                    "Failed to copy resolved warnings"
-                );
+                drop(db);
+                let _ = std::fs::remove_file(&temp_path);
+                return save_failure("Failed to preserve ignored warnings", &save_path, &e);
             }
         }
 
@@ -1001,11 +1008,9 @@ impl AppState {
         if !copy_only {
             if let Some(link) = &speleo_link {
                 if let Err(e) = db.save_speleo_link(Some(link)) {
-                    tracing::warn!(
-                        error = %e,
-                        purpose = "preserve SpeleoDB hand-off link on save",
-                        "Failed to copy speleo_link onto the fresh save file"
-                    );
+                    drop(db);
+                    let _ = std::fs::remove_file(&temp_path);
+                    return save_failure("Failed to preserve SpeleoDB link", &save_path, &e);
                 }
             }
             // [#303] ...and the Unwind chain position with it. Only written when one exists:

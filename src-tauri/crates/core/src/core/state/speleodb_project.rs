@@ -122,7 +122,7 @@ impl AppState {
         }
         if open.name != name {
             open.name = name.to_owned();
-            if let Err(error) = db.save_project(open) {
+            if let Err(error) = db.save_project_name(name) {
                 tracing::warn!(%error, "could not persist the SpeleoDB project name");
             }
         }

@@ -7,6 +7,15 @@ Update this file every time a new version is tagged.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A project saved by the next version is recognised** - the next version of Stalagmight saves projects in a new format. This version called such a file corrupted and offered to repair it; it now says the file needs a newer version, and Repair, Restore and the salvage export leave it alone. The same goes for a SpeleoDB project a collaborator saved with the next version
+- **A save can no longer lose ignored warnings or the SpeleoDB link** - if either cannot be read from the project's file or written to the new one, the save now fails and leaves the file as it was. Renaming via SpeleoDB also leaves ignored warnings intact
+- **Undo never skips over a step it cannot read** - when one stored step could not be read, Undo and Redo now stop at the unreadable step and show the discarded-history banner instead of replaying mismatched earlier steps
+- **Upgrading a very old project file keeps everything in it** - the pre-v2 foreign-key rebuild now preserves north references, shot identities, loop-closure aligned state, and ignored-warning shot links
+- **A dive plan saved by a newer version is not loaded with parts missing** - it is refused with a message to update and cannot be overwritten. Listing and opening plans also works on read-only media
+- **Repair, salvage and dive plan files refuse a file that carries its own database code** - matching project open
+
 ## [0.5.6] - 2026-11-21
 
 ### Added

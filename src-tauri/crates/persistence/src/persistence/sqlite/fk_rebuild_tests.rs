@@ -222,36 +222,6 @@ fn a_file_of_the_first_shape_is_rebuilt() {
     db.save_project(&project).unwrap();
 }
 
-/// A table this build does not know may reference `sections` too.
-#[test]
-fn a_table_this_build_does_not_know_keeps_its_rows_and_its_reference() {
-    let dir = TempDir::new().unwrap();
-    let project = full_project();
-    let path = file_claiming(&dir, &project, 1);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(&format!(
-            "CREATE TABLE cave_sections (section_id INTEGER NOT NULL, label TEXT,
-                 FOREIGN KEY (section_id) REFERENCES sections(id) ON DELETE CASCADE);
-             INSERT INTO cave_sections VALUES ({}, 'kept');",
-            project.sections[0].id
-        ))
-        .unwrap();
-
-    let mut db = Database::open_existing(&path).unwrap();
-
-    assert_eq!(db.unknown_tables().unwrap(), ["cave_sections"]);
-    assert!(references(&db).contains(&("cave_sections".to_string(), "sections".to_string())));
-    // Rewriting `sections` would cascade into that row, so it is refused.
-    let loaded = db.load_project().unwrap();
-    db.save_project(&loaded).unwrap_err();
-    let label: String = db
-        .conn
-        .query_row("SELECT label FROM cave_sections", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(label, "kept");
-}
-
 /// A rebuild that fails half way changes nothing, and leaves the connection
 /// enforcing foreign keys.
 #[test]
