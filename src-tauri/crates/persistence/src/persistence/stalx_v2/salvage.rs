@@ -160,6 +160,13 @@ pub enum Repair {
         counter: CounterKind,
         to: u64,
     },
+    /// An invalid `project.id` was cleared so a fresh UUID can be minted on save.
+    ClearedInvalidProjectId,
+    /// A section with an invalid colour string got a palette colour.
+    ResetSectionColor {
+        id: SectionId,
+        color: String,
+    },
 }
 
 impl fmt::Display for Repair {
@@ -246,6 +253,10 @@ impl fmt::Display for Repair {
             Self::RenamedSection { id, name } => write!(f, "Section {id} is now named {name:?}"),
             Self::RaisedCounter { counter, to } | Self::LoweredCounter { counter, to } => {
                 write!(f, "the next {counter} id is now {to}")
+            }
+            Self::ClearedInvalidProjectId => write!(f, "cleared an invalid project id"),
+            Self::ResetSectionColor { id, color } => {
+                write!(f, "reset Section {id} colour to {color}")
             }
         }
     }
@@ -826,12 +837,19 @@ fn repair_pass(p: &mut Project, violations: &[Violation], repairs: &mut Vec<Repa
             // such a file stays refused.
             Violation::OutOfBounds { .. } => {}
             Violation::InvalidProjectId { .. } => {
-                p.id = None;
+                if p.id.take().is_some() {
+                    repairs.push(Repair::ClearedInvalidProjectId);
+                }
             }
             Violation::InvalidSectionColor { section, .. } => {
                 if let Some(sec) = p.sections.iter_mut().find(|s| s.id == *section) {
                     let palette = crate::models::SECTION_PALETTE;
-                    sec.color = palette[*section as usize % palette.len()].to_string();
+                    let color = palette[*section as usize % palette.len()].to_string();
+                    sec.color = color.clone();
+                    repairs.push(Repair::ResetSectionColor {
+                        id: *section,
+                        color,
+                    });
                 }
             }
         }

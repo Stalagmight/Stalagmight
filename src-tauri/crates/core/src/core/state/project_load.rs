@@ -561,17 +561,20 @@ impl AppState {
         file.session_id = super::open_file::next_file_session_id();
         file.persisted_display = file.display_settings.clone();
         if file.display_needs_seed && !file.display_settings.is_empty() {
-            if let Err(error) = self
+            match self
                 .display_store
                 .save(&file.display_keys, &file.display_settings)
             {
-                tracing::warn!(
-                    error = %error,
-                    purpose = "seed display settings store on project open",
-                    "Could not seed display settings into app-data store"
-                );
+                Ok(()) => file.display_needs_seed = false,
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error,
+                        purpose = "seed display settings store on project open",
+                        "Could not seed display settings into app-data store"
+                    );
+                    file.display_seq = file.display_seq.saturating_add(1);
+                }
             }
-            file.display_needs_seed = false;
         }
         let mut follow_up_display = false;
         {

@@ -125,8 +125,9 @@ The session, edit-gate, config, tile and loading fields are as before; see the
 field docs in `app_state.rs`.
 
 **`FileState`** (`core/state/open_file.rs`) is what the open file holds besides
-the survey and the history, in memory: the v2 `Extras` (the SpeleoDB link
-identity, `local` with display settings, sync state, Unwind chain and
+the survey and the history, in memory: per-machine `display_settings` (persisted
+outside `.stalx` in app data via `DisplayStore`), the v2 `Extras` (the SpeleoDB
+link identity, `local` with sync state, Unwind chain and
 watermark, ignored warnings, preserved unknown members, `requires`, the
 read-only reason), the history as last saved, the external-modification
 guard's `Fingerprint`, the origin (new, version 2, or migrated legacy), the

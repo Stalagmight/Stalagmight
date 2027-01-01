@@ -267,6 +267,12 @@ impl DisplayStore {
         })
         .map_err(|e| format!("could not encode display settings: {e}"))?;
         bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_DISPLAY_FILE_BYTES {
+            return Err(format!(
+                "display settings payload exceeds {} bytes",
+                MAX_DISPLAY_FILE_BYTES
+            ));
+        }
         let path = dir.join(format!("{key}.json"));
         write_atomic(&path, &bytes, Guard::Overwrite)
             .map(|_| ())

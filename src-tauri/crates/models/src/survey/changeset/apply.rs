@@ -308,6 +308,10 @@ fn commit(project: &mut Project, changes: &Changeset, direction: Direction, plan
     }
     let order = plan.order.unwrap_or(live_order);
     let rebuilt: Vec<Line> = order.iter().filter_map(|id| by_id.remove(id)).collect();
+    for line in &rebuilt {
+        project.counters.next_line_id =
+            project.counters.next_line_id.max(line.id.saturating_add(1));
+    }
     *project.lines_mut() = rebuilt;
 }
 
