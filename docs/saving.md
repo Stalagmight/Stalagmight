@@ -443,8 +443,9 @@ unknown keys in `local`. Display settings work independently in app data.
 
 The first save of a migrated legacy file (its origin is `Legacy` in
 `FileState`) writes version 2 over it, through `legacy_upgrade::upgrade`
-(`core/state/legacy_upgrade.rs`), as does every other write over a 0.6.0 file
-of the user's (a Recents rename, a link strip, a Save As onto one). The one
+(`core/state/legacy_upgrade.rs`), as do other upgrading writes over a 0.6.0
+file of the user's (a link strip, a Save As onto one; a Recents rename refuses
+closed legacy files with `CLOSED_LEGACY_RENAME_REFUSED`). The one
 write over a legacy file that keeps no backup is a SpeleoDB download
 installed over a 0.6.0 copy in the pull cache (`install_cache_bytes`,
 `Guard::Overwrite`): that copy's data is on the server. Until a save writes the open project (to
@@ -560,9 +561,10 @@ between makes it start over, as a local-only save of the now converted
 file; another program's change is refused by the write's guard.
 
 Other writes to a closed legacy file upgrade it the same way, with the same
-backup: a Recents rename (`set_project_name_for_path`) and the removal of a
-foreign copy's SpeleoDB link (`speleodb_remove_link_at`). Each owes what the
-upgrading save does (`AppState::finish_closed_upgrade`): the `.plnx` beside
+backup: the removal of a foreign copy's SpeleoDB link
+(`speleodb_remove_link_at`); a Recents rename (`set_project_name_for_path`)
+refuses closed legacy files (`CLOSED_LEGACY_RENAME_REFUSED`). Each upgrading
+write owes what the upgrading save does (`AppState::finish_closed_upgrade`): the `.plnx` beside
 the file has its 0.6.0 pins rewritten with the record parity of the
 migration that was written (step 10 of the save pipeline), and when that
 conversion changed what the user sees, its notice is kept for the next open

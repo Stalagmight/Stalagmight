@@ -1,67 +1,72 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 204" width="640" height="204" role="img" aria-labelledby="title desc">
-  <title id="title">Schematic plan of the cenote-example.stalx survey</title>
-  <desc id="desc">Piece 1 is anchored by a GPS zero datum at station A0 and runs along Main (A0 to A3) with Side branching at junction A2 (archiving B0) to B1 and a loop closure between B1 and A3. Piece 2 (Unconnected, C0 to C1) is placed separately at local coordinates (40, -12.5).</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 220" width="640" height="220" role="img" aria-labelledby="title desc">
+  <title id="title">Schematic plan of the cenote-example.stalx survey (north up)</title>
+  <desc id="desc">North-up schematic plan. Piece 1 is anchored by a GPS zero datum at station A0 and runs east along Main (A0 to A1 to A2), then south along a 4.0 m jump to A3. Side branches north from junction A2 (archiving B0) 6.0 m to B1, with loop closure #1 connecting B1 to A3. Piece 2 (Unconnected, C0 to C1, 3.0 m northeast) is placed separately at local coordinates (40, -12.5).</desc>
 
-  <!-- Piece 1 label -->
+  <!-- Piece 1 header and North arrow -->
   <text x="16" y="20" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#858280">PIECE 1 (GPS DATUM AT A0)</text>
+  <g stroke="#AE8D67" stroke-width="1.3" fill="none">
+    <line x1="452" y1="36" x2="452" y2="16"/>
+    <polyline points="448,21 452,15 456,21"/>
+  </g>
+  <text x="452" y="48" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#AE8D67">N</text>
 
-  <!-- Main line (#ff6b6b): A0 -> A1 -> A2 -> A3 -->
-  <line x1="56" y1="84" x2="170" y2="84" stroke="#ff6b6b" stroke-width="2.6"/>
-  <line x1="170" y1="84" x2="284" y2="84" stroke="#ff6b6b" stroke-width="2.6"/>
-  <line x1="284" y1="84" x2="404" y2="84" stroke="#ff6b6b" stroke-width="2.4" stroke-dasharray="7 4"/>
-  <text x="113" y="72" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#ff6b6b">12.5 m</text>
-  <text x="225" y="72" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#ff6b6b">8.25 m</text>
-  <text x="346" y="72" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#ff6b6b">4.0 m jump</text>
+  <!-- Main line (#ff6b6b): A0 -> A1 -> A2 (east), A2 -> A3 (south, 180 deg) -->
+  <line x1="56" y1="112" x2="170" y2="112" stroke="#ff6b6b" stroke-width="2.6"/>
+  <line x1="170" y1="112" x2="284" y2="112" stroke="#ff6b6b" stroke-width="2.6"/>
+  <line x1="284" y1="112" x2="284" y2="178" stroke="#ff6b6b" stroke-width="2.4" stroke-dasharray="7 4"/>
+  <text x="113" y="100" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#ff6b6b">12.5 m</text>
+  <text x="225" y="100" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#ff6b6b">8.25 m</text>
+  <text x="272" y="158" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#ff6b6b">4.0 m jump</text>
 
-  <!-- Side line (#95e1d3): A2 -> B1 -->
-  <line x1="284" y1="84" x2="284" y2="156" stroke="#95e1d3" stroke-width="2.6"/>
-  <text x="270" y="126" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#95e1d3">Side 6.0 m</text>
+  <!-- Side line (#95e1d3): A2 -> B1 (north, 0 deg) -->
+  <line x1="284" y1="112" x2="284" y2="48" stroke="#95e1d3" stroke-width="2.6"/>
+  <text x="272" y="82" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#95e1d3">Side 6.0 m</text>
 
   <!-- Closure dashed arc: B1 (4) -> A3 (3) -->
-  <path d="M295 156 Q404 156 404 96" fill="none" stroke="#b89848" stroke-width="1.8" stroke-dasharray="5 3"/>
-  <text x="410" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#b89848">closure #1</text>
-  <text x="410" y="152" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#858280">(archived: a)</text>
+  <path d="M295 48 C374 48 374 178 295 178" fill="none" stroke="#b89848" stroke-width="1.8" stroke-dasharray="5 3"/>
+  <text x="364" y="109" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#b89848">closure #1</text>
+  <text x="364" y="123" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#858280">(archived: a)</text>
 
   <!-- A0 (Datum diamond) -->
-  <polygon points="56,73 67,84 56,95 45,84" fill="#1A120B" stroke="#C1A07A" stroke-width="2"/>
-  <circle cx="56" cy="84" r="3.8" fill="#F3E8D8"/>
-  <text x="56" y="114" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#F3E8D8">0: A0</text>
-  <text x="56" y="128" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C1A07A">GPS datum</text>
+  <polygon points="56,101 67,112 56,123 45,112" fill="#1A120B" stroke="#C1A07A" stroke-width="2"/>
+  <circle cx="56" cy="112" r="3.8" fill="#F3E8D8"/>
+  <text x="56" y="142" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#F3E8D8">0: A0</text>
+  <text x="56" y="156" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C1A07A">GPS datum</text>
 
   <!-- A1 -->
-  <circle cx="170" cy="84" r="5.5" fill="#F3E8D8"/>
-  <text x="170" y="112" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#d5d0ca">1: A1</text>
+  <circle cx="170" cy="112" r="5.5" fill="#F3E8D8"/>
+  <text x="170" y="140" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#d5d0ca">1: A1</text>
 
   <!-- A2 (Junction halo) -->
-  <circle cx="284" cy="84" r="11" fill="none" stroke="#C1A07A" stroke-width="1.6"/>
-  <circle cx="284" cy="84" r="5.5" fill="#F3E8D8"/>
-  <text x="284" y="38" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#F3E8D8">2: A2 (junction)</text>
-  <text x="284" y="52" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#AE8D67">archives 7: B0</text>
+  <circle cx="284" cy="112" r="11" fill="none" stroke="#C1A07A" stroke-width="1.6"/>
+  <circle cx="284" cy="112" r="5.5" fill="#F3E8D8"/>
+  <text x="270" y="124" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#F3E8D8">2: A2</text>
+  <text x="270" y="136" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#AE8D67">archives 7: B0</text>
 
-  <!-- A3 -->
-  <circle cx="404" cy="84" r="6" fill="#F3E8D8"/>
-  <text x="404" y="60" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#F3E8D8">3: A3</text>
+  <!-- B1 (north) -->
+  <circle cx="284" cy="48" r="5.5" fill="#0F0906" stroke="#b89848" stroke-width="2"/>
+  <text x="284" y="34" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#d5d0ca">4: B1 (shown as A3)</text>
 
-  <!-- B1 -->
-  <circle cx="284" cy="156" r="5.5" fill="#0F0906" stroke="#b89848" stroke-width="2"/>
-  <text x="284" y="182" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#d5d0ca">4: B1 (shown as A3)</text>
+  <!-- A3 (south) -->
+  <circle cx="284" cy="178" r="6" fill="#F3E8D8"/>
+  <text x="284" y="201" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#F3E8D8">3: A3</text>
 
   <!-- Divider -->
-  <line x1="488" y1="16" x2="488" y2="188" stroke="#2a2826" stroke-width="1.2" stroke-dasharray="3 3"/>
+  <line x1="478" y1="16" x2="478" y2="204" stroke="#2a2826" stroke-width="1.2" stroke-dasharray="3 3"/>
 
-  <!-- Piece 2: Unconnected (#abc) -->
-  <text x="502" y="20" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#858280">PIECE 2 (PLACEMENT)</text>
-  <line x1="522" y1="130" x2="598" y2="74" stroke="#aabbcc" stroke-width="2.6"/>
-  <text x="572" y="114" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#aabbcc">3.0 m</text>
+  <!-- Piece 2: Unconnected (#abc, 45 deg NE) -->
+  <text x="492" y="20" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#858280">PIECE 2 (PLACEMENT)</text>
+  <line x1="516" y1="142" x2="594" y2="82" stroke="#aabbcc" stroke-width="2.6"/>
+  <text x="568" y="126" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#aabbcc">3.0 m</text>
 
   <!-- C0 placement crosshair -->
-  <line x1="511" y1="130" x2="533" y2="130" stroke="#C1A07A" stroke-width="1.2"/>
-  <line x1="522" y1="119" x2="522" y2="141" stroke="#C1A07A" stroke-width="1.2"/>
-  <circle cx="522" cy="130" r="5" fill="#F3E8D8"/>
-  <text x="522" y="156" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#F3E8D8">5: C0</text>
-  <text x="522" y="170" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C1A07A">(40, -12.5)</text>
+  <line x1="505" y1="142" x2="527" y2="142" stroke="#C1A07A" stroke-width="1.2"/>
+  <line x1="516" y1="131" x2="516" y2="153" stroke="#C1A07A" stroke-width="1.2"/>
+  <circle cx="516" cy="142" r="5" fill="#F3E8D8"/>
+  <text x="516" y="168" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#F3E8D8">5: C0</text>
+  <text x="516" y="182" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C1A07A">(40, -12.5)</text>
 
   <!-- C1 -->
-  <circle cx="598" cy="74" r="5" fill="#F3E8D8"/>
-  <text x="598" y="60" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#d5d0ca">6: C1</text>
+  <circle cx="594" cy="82" r="5" fill="#F3E8D8"/>
+  <text x="594" y="68" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#d5d0ca">6: C1</text>
 </svg>

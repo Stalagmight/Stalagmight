@@ -23,7 +23,7 @@ walkthrough:
       note: "Header Zone (lines 1-9) precedes the Survey Body; line 53 (\"end\":true) closes the file."
     format-version-solver-requires:
       lines: "1"
-      note: "Line 1: 40-byte magic prefix separating v2 JSON from legacy SQLite, plus solver and requires gates."
+      note: "Line 1: 28-byte magic prefix separating v2 JSON from legacy SQLite, plus solver and requires."
     conventions-and-generator:
       lines: "2,3"
       note: "Line 2 locks units and sign rules across every v2 file; line 3 records the writing program."
@@ -116,13 +116,15 @@ Stalagmight 0.6.0 replaces its legacy SQLite container (versions 0 to 18) with
 a single canonical, line-oriented UTF-8 JSON file while keeping the `.stalx`
 extension. Moving off SQLite solves four everyday problems: it turns
 [SpeleoDB](../concepts/speleodb-editing-and-offline-copies.md) Git commits from
-opaque binary blobs into readable 2-8 line diffs, removes `-wal`/`-shm`/`-journal`
-sidecar files that break in synced folders, eliminates open file handles during
-editing, and lets external scripts inspect a cave with any standard JSON parser.
+opaque binary blobs into readable line-level diffs where a single edit touches
+a handful of lines, removes `-wal`/`-shm`/`-journal` sidecar files that break
+in synced folders, eliminates open file handles during editing, and lets
+external scripts inspect a cave with any standard JSON parser.
 
-It is also measurably faster: in release benchmarks on 5,000-shot and
-20,000-shot surveys, v2 opens **1.8x faster** and saves **5.0x faster** than
-legacy SQLite.
+Once converted to v2, it is also measurably faster: in release benchmarks on
+5,000-shot and 20,000-shot surveys, v2 opens **1.8x faster** and saves **5.0x
+faster** than pre-v2 SQLite (opening an unconverted legacy file takes ~2.2-2.5x
+longer once while it migrates in memory).
 
 ## How the header works
 
@@ -131,18 +133,23 @@ legacy SQLite.
 A v2 file is strictly partitioned into a **Header Zone** and a **Survey Body**.
 Every header key must appear before the first body key (`sections`, `stations`,
 `lines`, etc.), and the file must terminate with `"end":true`. This framing lets
-project lists and sync probes inspect a file in O(1) time without parsing
-thousands of shots.
+project lists and sync probes inspect only the header - independent of shot
+count whenever a usable `summary` and `project` are present (falling back to a
+full decode only when header metadata is absent).
 
 ### `format`, `version`, `solver`, `requires`
 
-Always written first as `{"format":"stalx","version":2,` (no UTF-8 BOM).
-Separates v2 from legacy `SQLite format 3\0` in the first 40 bytes and lets
-older builds refuse newer major versions before parsing.
+Always written first with the 28-byte canonical prefix
+`{"format":"stalx","version":` (followed immediately by `2,`, with no UTF-8
+BOM). That separates v2 JSON from legacy 16-byte `SQLite format 3\0` files on
+the first line and lets older builds refuse newer major versions before parsing.
 
-`solver` (`1`) names the coordinate derivation formulas. `requires` lists
-capabilities a reader must know; any unknown feature opens the file
-[read-only](../concepts/workspace-modes-and-read-only.md).
+`solver` (`1`) records which coordinate derivation formulas apply (informative
+metadata; an unknown solver number is noted rather than blocking). `requires`
+lists capabilities a reader must know: any unknown feature opens the file
+[read-only](../concepts/workspace-modes-and-read-only.md) when the survey still
+satisfies every invariant this build understands, and otherwise refuses to open
+so the user is asked to update.
 
 ### `conventions` and `generator`
 
@@ -177,7 +184,9 @@ stripped automatically on upload and Save a Copy.
 > [!NOTE]
 > **Display preferences never touch `.stalx`.** View toggles (overlays, labels,
 > color modes) live in local app data (`DisplayStore`), keyed by `project.id`.
-> Opening or viewing a cave never dirties the file or creates empty Git diffs.
+> Toggling view settings never rewrites `.stalx` or creates survey diffs (though
+> opening a SpeleoDB-linked file can still reconcile local sync metadata via a
+> local-only rewrite that keeps survey bytes intact).
 
 ## How the survey body is structured
 
@@ -227,10 +236,11 @@ it, as on line 29).
 
 ### `datums` and `placements`: one anchor per cave piece
 
-Every connected piece of the cave has exactly one anchor: its first WGS84 entry
-in [datums](../concepts/zero-datums-and-gps-fixes.md) (establishing the local
-east/north frame; later datums act as GPS fixes) or a local `(x, y)` coordinate
-in `placements` when no GPS tie exists yet.
+The first WGS84 entry in [datums](../concepts/zero-datums-and-gps-fixes.md)
+whose station sits on a line establishes the project's local east/north frame.
+Each connected piece of the cave then has exactly one anchor: its own first
+datum in `datums` (any later datums act as GPS fixes), or a local `(x, y)`
+coordinate in `placements` when that piece has no GPS tie yet.
 
 ### `closures`: explicit cave loops
 
@@ -277,16 +287,18 @@ name and ID on the map while keeping both stations separate in the graph.
   adjustment cleanly independent, while archived merges guarantee lossless
   detach.
 - **Fail-closed forward compatibility and the 0.5.7 bridge:** Unknown keys
-  inside survey records or unknown `requires` names open the file read-only with
-  safe defaults (unknown shot kinds default to non-swimmable `"reference"`).
-  Stalagmight 0.5.7 sniffs v2 files and asks users to update rather than
-  offering Repair.
+  inside survey records open read-only with safe defaults (unknown shot kinds
+  default to non-swimmable `"reference"`). Unknown `requires` names also open
+  read-only when all understood invariants still hold, and refuse to open
+  otherwise. Stalagmight 0.5.7 sniffs v2 files and asks users to update rather
+  than offering Repair.
 
 ## What one edit changes
 
-Select an edit below to see the exact lines it touches in the file. Bars show
-lines removed and lines added on a synthetic 5,000-shot survey (pinned in
-Stalagmight's encoder tests).
+Measured lines removed and added by a single canonical encoder edit on a
+synthetic 5,000-shot survey (Stalagmight's diff tests cap each survey edit at
+8 changed lines; on the documentation website, select a row to highlight the
+matching lines in the example file).
 
 | Edit | Removed | Added |
 |---|---:|---:|
@@ -299,15 +311,17 @@ Stalagmight's encoder tests).
 | Add a loop closure | 2 | 3 |
 | Append or insert a shot | 3 | 5 |
 
-In the app, an edit also updates `project.modified` and appends to `history`.
+In the app, ordinary undoable survey edits also update `project.modified` and
+append to `history` (renaming a project from its Recent Projects card is a
+local-only header rewrite that preserves history).
 
 ## Measured performance
 
-Release benchmarks from [docs/performance.md](../../performance.md) confirm that
-v2 is faster to both open and save than legacy SQLite on 5,000- and 20,000-shot
-surveys. Lower is better.
+Release benchmarks from [docs/performance.md](../../performance.md) compare v2
+JSON against pre-v2 `release/0.6.0` SQLite on 5,000- and 20,000-shot surveys.
+Lower is better.
 
-| Operation | Survey size | Legacy SQLite (ms) | .stalx v2 JSON (ms) | Speedup |
+| Operation | Survey size | Pre-v2 SQLite (ms) | .stalx v2 JSON (ms) | Speedup |
 |---|---|---:|---:|---:|
 | Open | 5,000 shots | 17.5 | 9.8 | 1.8x |
 | Open | 20,000 shots | 80.1 | 45.1 | 1.8x |
@@ -315,9 +329,13 @@ surveys. Lower is better.
 | Save | 20,000 shots | 125 | 25.2 | 5.0x |
 
 Measured on release builds (`perf_bench_5k` / `perf_bench_20k`) on a 16-core
-host; ratios matter more than raw milliseconds. Legacy SQLite projects convert
-in memory on open and keep a pre-v2 backup in the app's backups folder on first
-save.
+host under background load; ratios matter more than raw milliseconds. Opening an
+unconverted legacy SQLite file is a one-time slower step (38.6 ms on 5,000
+shots / 197 ms on 20,000 shots, about 2.2-2.5x slower) because it migrates in
+memory. Legacy projects stay read-only until you accept **Upgrade**
+(SpeleoDB-linked legacy projects also wait until the server advertises v2
+support), which writes a self-contained pre-v2 backup to the app's backups
+folder before saving version 2.
 
 > [!TIP]
 > **Building a reader or writer?** For exact validation invariants, decode
@@ -327,8 +345,9 @@ save.
 
 ## Complete example
 
-This 53-line synthetic project is pinned byte-for-byte by Stalagmight's encoder
-tests.
+This 53-line synthetic project is copied from the normative example in
+[docs/file-format.md](../../file-format.md#13-a-complete-example), which is
+pinned byte-for-byte by Stalagmight's encoder tests.
 
 ```json
 {"format":"stalx","version":2,"solver":1,"requires":[],
