@@ -12,6 +12,9 @@ User documentation for Stalagmight, published to `https://stalagmight.com/docs/`
 - [Inclination and north reference](concepts/inclination-and-north-reference.md)
 - [Workspace modes and read-only states](concepts/workspace-modes-and-read-only.md)
 
+**Technical**
+- [The .stalx version 2 format](technical/stalx-v2.md)
+
 ## Writing style: Concept-Led Article
 
 Every article in this guide is written for cave divers and underwater cave
