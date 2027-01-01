@@ -107,4 +107,34 @@ describe('loadProject with reload: the file read again in place of the session',
     expect(store.project?.name).toBe('Theirs');
     expect(store.isDirty).toBe(false);
   });
+
+  it('loadProject serializes its bigint loadingId as a JSON number for take_unrecognised_shot_kinds', async () => {
+    const sampleShot = {
+      line_id: 0,
+      shot_id: 1,
+      shot_number: 2,
+      line_name: 'Main',
+      raw_value: '7',
+    };
+    const seenPayloads: string[] = [];
+    invokeIpcMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      const encoded = JSON.stringify(args ?? null);
+      if (command === 'take_unrecognised_shot_kinds') {
+        seenPayloads.push(encoded);
+        return [sampleShot];
+      }
+      if (command === 'list_recent_projects') return [];
+      return undefined;
+    });
+    loadBinaryMock.mockResolvedValue({ ...theirs(), loadingId: 9n });
+    useProjectStore.setState({ project: null, isDirty: false });
+    useUIStore.setState({ activeDialog: null, dialogData: {}, view: 'global' });
+
+    const outcome = await useProjectStore.getState().loadProject(PATH);
+
+    expect(outcome).toEqual({ success: true });
+    expect(seenPayloads).toEqual(['{"loadingId":9}']);
+    expect(useUIStore.getState().activeDialog).toBe('unrecognised-shot-kind');
+    expect(useUIStore.getState().dialogData.shots).toEqual([sampleShot]);
+  });
 });

@@ -1884,3 +1884,58 @@ fn gap_containing_orphan_comment_is_counted_in_unresolved_references() {
     assert!(survey.station_comments.is_empty());
     assert_eq!(survey.unresolved_references, 1);
 }
+
+#[test]
+fn wal_bounds_timeout_is_classified_as_deadline_not_corrupt() {
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &full_project());
+    let mut wal_path = path.as_os_str().to_owned();
+    wal_path.push("-wal");
+    let wal_path = PathBuf::from(wal_path);
+
+    // Construct a synthetic multi-frame WAL with valid header salt and in-bounds
+    // page numbers so check_wal_bounds scans frames until its deadline expires.
+    let page_size: u32 = 4096;
+    let salt = [1u8, 2, 3, 4, 5, 6, 7, 8];
+    let frame_count = 64usize;
+    let stride = 24 + page_size as usize;
+    let mut wal = vec![0u8; 32 + frame_count * stride];
+    wal[0..4].copy_from_slice(&0x377f_0682_u32.to_be_bytes());
+    wal[4..8].copy_from_slice(&3_007_000_u32.to_be_bytes());
+    wal[8..12].copy_from_slice(&page_size.to_be_bytes());
+    wal[16..24].copy_from_slice(&salt);
+    for i in 0..frame_count {
+        let base = 32 + i * stride;
+        wal[base..base + 4].copy_from_slice(&1u32.to_be_bytes());
+        wal[base + 4..base + 8].copy_from_slice(&1u32.to_be_bytes());
+        wal[base + 8..base + 16].copy_from_slice(&salt);
+    }
+    std::fs::write(&wal_path, wal).unwrap();
+
+    // Force an immediate timeout inside check_journal_bounds during WAL scanning
+    // and verify journal_bounds_error classifies it as Deadline even if the outer
+    // clock still has time remaining.
+    let timeout_err = stalagmight_persistence::persistence::legacy_settle::check_journal_bounds(
+        &path,
+        64 * 1024 * 1024,
+        std::time::Instant::now(),
+        std::time::Duration::ZERO,
+    )
+    .unwrap_err();
+    let future = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mapped = super::sqlite::journal_bounds_error(timeout_err.to_string(), future);
+    assert_eq!(
+        invalid_kind(&mapped),
+        Some(InvalidKind::Deadline),
+        "WAL timeout must classify as Deadline, got: {mapped}"
+    );
+
+    // End-to-end sqlite::read with a tight deadline over a WAL scan also reports Deadline.
+    let tight = std::time::Instant::now() + std::time::Duration::from_nanos(1);
+    let err = super::sqlite::read(&path, &ReadOptions::default(), tight).unwrap_err();
+    assert_eq!(
+        invalid_kind(&err),
+        Some(InvalidKind::Deadline),
+        "forced deadline expiry during WAL read must classify as Deadline, got: {err}"
+    );
+}

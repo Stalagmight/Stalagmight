@@ -136,7 +136,8 @@ export function createProjectFileStatusActions(
       } catch (e) {
         console.error('Failed to read the conversion notice:', e);
       }
-      await askAboutUnrecognisedShotKinds(0n, () => !stale());
+      if (stale()) return;
+      await askAboutUnrecognisedShotKinds(0, () => !stale());
     },
 
     dismissConversionNotice: () => set({ conversionNotice: null }),

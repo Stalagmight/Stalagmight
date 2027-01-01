@@ -17,14 +17,26 @@ import type { UnrecognisedShotKind } from '../types/ipc/UnrecognisedShotKind';
  * Split out of `projectStore.ts`'s `loadProject` (that file is held by the TS
  * file-size ratchet).
  */
-export async function askAboutUnrecognisedShotKinds(loadingId: bigint, stillThisLoad: () => boolean): Promise<void> {
+export async function askAboutUnrecognisedShotKinds(
+  loadingId: bigint | number,
+  stillThisLoad: () => boolean,
+): Promise<void> {
+  const wireLoadingId =
+    typeof loadingId === 'bigint'
+      ? loadingId >= 0n && loadingId <= BigInt(Number.MAX_SAFE_INTEGER)
+        ? Number(loadingId)
+        : Number.NaN
+      : loadingId;
+  if (!Number.isSafeInteger(wireLoadingId) || wireLoadingId < 0) {
+    return;
+  }
   try {
     const found = await invokeIpc<UnrecognisedShotKind[]>(
       'take_unrecognised_shot_kinds',
       // Scoped to THIS load: a cancelled load runs on to its next checkpoint,
       // so without the id an abandoned project's shot ids could be handed to
       // the one actually open.
-      { loadingId },
+      { loadingId: wireLoadingId },
       { purpose: 'resolve unreadable shot kinds' },
     );
     if (stillThisLoad() && Array.isArray(found) && found.length > 0) {

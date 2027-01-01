@@ -535,6 +535,7 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.speleodb_set_open_gate(None);
         self.set_history_discarded(false);
+        self.clear_unrecognised_shot_kinds();
         self.initial_save_deferred
             .store(initial_save_deferred, std::sync::atomic::Ordering::Relaxed);
         drop(proj);

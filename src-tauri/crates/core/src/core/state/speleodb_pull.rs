@@ -787,6 +787,7 @@ mod tests {
     fn a_newer_download_reservation_excludes_older_cache_installations() {
         crate::test_helpers::with_isolated_config(|| {
             let dir = tempfile::tempdir().expect("temp");
+            let _cache = super::super::speleodb_local_state::TestCacheRoot::set(dir.path());
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("working.stalx");
             write_v2(&source, "New remote", None);
@@ -1170,6 +1171,9 @@ mod tests {
     fn first_download_creates_its_nested_cache_directory() {
         crate::test_helpers::with_isolated_config(|| {
             let dir = tempfile::tempdir().expect("temp");
+            let _cache = super::super::speleodb_local_state::TestCacheRoot::set(
+                &dir.path().join("cache/speleodb"),
+            );
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("cache/speleodb/new-project/project.stalx");
             write_v2(&source, "First download", None);
@@ -1198,6 +1202,7 @@ mod tests {
     fn a_failed_install_keeps_the_previous_project_open_and_untouched() {
         crate::test_helpers::with_isolated_config(|| {
             let dir = tempfile::tempdir().expect("temp");
+            let _cache = super::super::speleodb_local_state::TestCacheRoot::set(dir.path());
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("project.stalx");
             write_v2(&source, "Downloaded", None);
@@ -1235,6 +1240,7 @@ mod tests {
     fn installed_download_keeps_remote_undo_policy_and_local_display_settings() {
         crate::test_helpers::with_isolated_config(|| {
             let dir = tempfile::tempdir().expect("temp");
+            let _cache = super::super::speleodb_local_state::TestCacheRoot::set(dir.path());
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("project.stalx");
             let mut old_link = link();

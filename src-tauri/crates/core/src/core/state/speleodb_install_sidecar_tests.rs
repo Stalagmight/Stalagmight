@@ -102,6 +102,9 @@ fn install(
     dest: &Path,
     policy: LocalEditsPolicy,
 ) -> Result<(), SpeleoDbError> {
+    let _cache = dest
+        .parent()
+        .map(super::speleodb_local_state::TestCacheRoot::set);
     let generation = state.reserve_download_generation();
     let prepared = state.prepare_download(
         source,
@@ -128,6 +131,9 @@ fn a_discarding_install_never_leaves_a_stale_journal_on_any_path() {
                 install(&state, &source, &dest, LocalEditsPolicy::Discard)
                     .expect("session-bound install");
             } else {
+                let _cache = dest
+                    .parent()
+                    .map(super::speleodb_local_state::TestCacheRoot::set);
                 // The fast-forward / revision-swap chokepoint writes through the
                 // same install as the prepared reload.
                 let mut prepared = state
@@ -431,6 +437,9 @@ fn a_pulled_notice_never_reaches_other_bytes_at_its_path() {
         install(&state, &source, &dest, LocalEditsPolicy::Discard).expect("legacy pull");
         // Another revision lands at the path before the copy is opened.
         let newer = server_copy(dir.path(), "newer.stalx");
+        let _cache = dest
+            .parent()
+            .map(super::speleodb_local_state::TestCacheRoot::set);
         install_cache_bytes(
             &dest,
             &std::fs::read(&newer).expect("read"),

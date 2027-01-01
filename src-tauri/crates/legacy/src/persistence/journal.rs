@@ -34,6 +34,7 @@ pub fn check_bounds(
     deadline: Duration,
 ) -> Result<()> {
     let len = file.metadata()?.len();
+    anyhow::ensure!(len <= max_bytes, "The rollback journal is too large");
     // A super-journal can direct SQLite to another file. Stalagmight only
     // writes single-database transactions, so even a suspect footer is refused.
     if len >= 16 {
@@ -121,6 +122,7 @@ pub fn check_wal_bounds(
     deadline: Duration,
 ) -> Result<()> {
     let len = file.metadata()?.len();
+    anyhow::ensure!(len <= max_bytes, "The WAL is too large");
     if len < 32 {
         return Ok(());
     }
@@ -182,4 +184,44 @@ pub fn limit_pages(conn: &rusqlite::Connection, max_bytes: u64) -> Result<()> {
         conn.pragma_update_and_check(None, "max_page_count", pages, |row| row.get(0))?;
     anyhow::ensure!(actual <= pages, "The database is too large");
     Ok(())
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "unit tests fail loudly on setup or assertion errors"
+)]
+mod tests {
+    use super::{check_bounds, check_wal_bounds};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn check_bounds_and_check_wal_bounds_reject_oversized_files_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("oversized.stalx-journal");
+        let wal = dir.path().join("oversized.stalx-wal");
+        let db = dir.path().join("oversized.stalx");
+        std::fs::write(&db, vec![0u8; 64]).unwrap();
+        std::fs::write(&journal, vec![0u8; 256]).unwrap();
+        std::fs::write(&wal, vec![0u8; 256]).unwrap();
+
+        let err = check_bounds(
+            std::fs::File::open(&journal).unwrap(),
+            || std::fs::File::open(&db),
+            128,
+            Instant::now(),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+
+        let err = check_wal_bounds(
+            std::fs::File::open(&wal).unwrap(),
+            128,
+            Instant::now(),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+    }
 }

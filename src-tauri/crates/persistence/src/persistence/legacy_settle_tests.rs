@@ -261,7 +261,9 @@ fn a_super_journal_pointer_is_refused_before_rollback() {
     hot.extend(checksum.to_be_bytes());
     hot.extend(magic);
     let copy = place(dir.path(), "copy.db", &main, &[("-journal", &hot)]);
-    let error = settle_with_deadline(&copy, std::time::Duration::from_secs(30), main.len() as u64)
+    // A budget the journal fits in, so the pointer is what refuses it.
+    let budget = main.len().max(hot.len()) as u64;
+    let error = settle_with_deadline(&copy, std::time::Duration::from_secs(30), budget)
         .expect_err("super-journal pointer");
     assert!(error.to_string().contains("super-journal"), "{error}");
     assert_eq!(std::fs::read(&copy).expect("unchanged"), main);

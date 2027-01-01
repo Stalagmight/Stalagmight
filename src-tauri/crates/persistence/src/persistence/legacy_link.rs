@@ -48,6 +48,8 @@ const MAX_DISPLAY_ROWS: usize = 10_000;
 pub struct ReadOptions {
     /// Allow SQLite to roll back a hot journal on the private copy.
     pub recover: bool,
+    /// Maximum combined file and sidecar size allowed for the copy and SQLite pager.
+    pub max_file_bytes: u64,
     /// The longest string or blob SQLite may produce (`SQLITE_LIMIT_LENGTH`).
     /// `None` uses the default metadata cap.
     pub max_value_bytes: Option<i32>,
@@ -59,6 +61,7 @@ impl Default for ReadOptions {
     fn default() -> Self {
         Self {
             recover: false,
+            max_file_bytes: super::stalx_v2::MAX_PROJECT_FILE_BYTES,
             max_value_bytes: Some(DEFAULT_MAX_VALUE_BYTES),
             deadline: None,
         }
@@ -125,11 +128,12 @@ fn open_guarded(path: &Path, options: &ReadOptions) -> Result<(PrivateCopy, Conn
     let resolved = path
         .canonicalize()
         .context("Failed to resolve the legacy project path")?;
-    let copy = PrivateCopy::of(&resolved).map_err(anyhow::Error::msg)?;
+    let copy = PrivateCopy::of_survey_bounded(&resolved, options.max_file_bytes)
+        .map_err(anyhow::Error::msg)?;
     within_deadline(started, options)?;
     super::legacy_settle::journal::check_bounds(
         &copy.path(),
-        super::stalx_v2::MAX_PROJECT_FILE_BYTES,
+        options.max_file_bytes,
         started,
         deadline(options),
     )?;
@@ -141,6 +145,7 @@ fn open_guarded(path: &Path, options: &ReadOptions) -> Result<(PrivateCopy, Conn
     let mut conn = Connection::open_with_flags(copy.path(), flags)
         .context("Failed to open the legacy project to read its SpeleoDB link")?;
     harden(&mut conn, started, options)?;
+    stalagmight_legacy::persistence::journal::limit_pages(&conn, options.max_file_bytes)?;
     stalagmight_legacy::persistence::check_schema(&conn)?;
     Ok((copy, conn, started))
 }

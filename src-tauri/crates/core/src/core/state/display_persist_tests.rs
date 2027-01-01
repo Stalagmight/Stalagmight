@@ -965,6 +965,7 @@ fn blocked_store_keeps_the_closed_cache_view_until_reopen() {
 
     for sqlite in [false, true] {
         let dir = TempDir::new().unwrap();
+        let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
         let store = dir.path().join("store");
         std::fs::write(&store, "blocked").unwrap();
         let link = fixture_link("https://example.invalid", false);
@@ -1062,7 +1063,9 @@ fn speleodb_cache_replace_keeps_toggles_made_after_the_install_snapshot() {
     let notice = state.pending_download_notice.lock().unwrap();
     let installer = Arc::clone(&state);
     let destination = path.clone();
+    let cache_dir = dir.path().to_path_buf();
     let install = std::thread::spawn(move || {
+        let _cache = super::speleodb_local_state::TestCacheRoot::set(&cache_dir);
         installer.replace_cache_for_session(
             prepared,
             &destination,
@@ -1106,6 +1109,7 @@ fn speleodb_in_place_download_reload_serializes_with_background_display_writer()
     use crate::core::state::stalx_fixtures::{extras_for, fixture_link};
 
     let dir = TempDir::new().unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
     let store_dir = dir.path().join("display-store");
     let link = fixture_link("https://example.invalid", false);
     let path = write_v2(
@@ -1709,6 +1713,7 @@ fn a_download_with_another_projects_id_respects_its_existing_view() {
     for reload in [false, true] {
         for same_id in [false, true] {
             let dir = TempDir::new().unwrap();
+            let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
             let store = dir.path().join("store");
             let link = fixture_link("https://example.invalid", false);
             let outgoing = simple_survey("Outgoing");
@@ -1911,6 +1916,7 @@ fn check_in_place_download_with_blocked_store(reopen: bool) {
     use super::stalx_fixtures::{extras_for, fixture_link, set_display};
 
     let dir = TempDir::new().unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
     let store = dir.path().join("store");
     std::fs::write(&store, "blocked").unwrap();
     let link = fixture_link("https://example.invalid", false);

@@ -61,6 +61,8 @@ const SIDECARS: [&str; 2] = ["-journal", "-wal"];
 
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
+const MAX_NAME_LENGTH: usize = 255;
+
 /// Open a legacy `.stalx` at `path`. The file and any `-journal` / `-wal`
 /// beside it are copied to a private temp directory first; nothing is ever
 /// written to the originals.
@@ -68,16 +70,21 @@ pub fn open_path(path: &Path, opts: &OpenOptions) -> Result<LegacySurvey, Legacy
     let dir = private_dir(opts)?;
     let copy = dir.path().join("project.stalx");
     let mut budget = opts.max_file_bytes;
-    budget = copy_capped(path, &copy, budget, opts.max_file_bytes)?;
+    let main_file = open_regular_file(path, true)?;
+    budget = copy_capped_file(main_file, &copy, budget, opts.max_file_bytes)?;
     for suffix in SIDECARS {
         let sidecar = sidecar_of(path, suffix);
-        if sidecar.is_file() {
-            budget = copy_capped(
-                &sidecar,
-                &sidecar_of(&copy, suffix),
-                budget,
-                opts.max_file_bytes,
-            )?;
+        match open_regular_file(&sidecar, false) {
+            Ok(file) => {
+                budget = copy_capped_file(
+                    file,
+                    &sidecar_of(&copy, suffix),
+                    budget,
+                    opts.max_file_bytes,
+                )?;
+            }
+            Err(e) if is_absent_sidecar_error(&e, &sidecar) => {}
+            Err(e) => return Err(e.into()),
         }
     }
     let mut survey = open_copy(&copy, opts)?;
@@ -104,11 +111,73 @@ fn sidecar_of(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn open_regular_file(path: &Path, follow_links: bool) -> std::io::Result<std::fs::File> {
+    let check = |metadata: std::fs::Metadata| {
+        if metadata.is_file() {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Expected a regular project file",
+            ))
+        }
+    };
+    check(if follow_links {
+        std::fs::metadata(path)?
+    } else {
+        std::fs::symlink_metadata(path)?
+    })?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // A FIFO swapped in after the metadata check must not block open.
+        // Regular files ignore O_NONBLOCK.
+        options.custom_flags(libc::O_NONBLOCK | if follow_links { 0 } else { libc::O_NOFOLLOW });
+    }
+    #[cfg(windows)]
+    if !follow_links {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    check(file.metadata()?)?;
+    Ok(file)
+}
+
+fn is_absent_sidecar_error(err: &std::io::Error, path: &Path) -> bool {
+    err.kind() == std::io::ErrorKind::NotFound
+        || (err.kind() == std::io::ErrorKind::InvalidFilename
+            && filename_exceeds_component_limit(path))
+}
+
+fn filename_exceeds_component_limit(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        name.encode_wide().count() > MAX_NAME_LENGTH
+    }
+    #[cfg(not(windows))]
+    {
+        name.as_encoded_bytes().len() > MAX_NAME_LENGTH
+    }
+}
+
 /// Stream at most `budget + 1` bytes of `from` into `to`; refuse when the
 /// budget is exceeded. Returns the budget left.
-fn copy_capped(from: &Path, to: &Path, budget: u64, max: u64) -> Result<u64, LegacyError> {
+fn copy_capped_file(
+    from: std::fs::File,
+    to: &Path,
+    budget: u64,
+    max: u64,
+) -> Result<u64, LegacyError> {
     let written = std::io::copy(
-        &mut std::fs::File::open(from)?.take(budget.saturating_add(1)),
+        &mut from.take(budget.saturating_add(1)),
         &mut std::fs::File::create(to)?,
     )?;
     if written > budget {
@@ -697,5 +766,57 @@ mod tests {
             matches!(err, LegacyError::Corrupt(_)),
             "wal high pgno: expected refusal, got {err:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_path_rejects_fifo_and_symlinked_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = super::OpenOptions::default();
+
+        let fifo = dir.path().join("pipe.stalx");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mkfifo failed");
+        let err = super::open_path(&fifo, &opts).unwrap_err();
+        assert!(
+            matches!(err, LegacyError::Io(_)),
+            "expected Io error for FIFO path, got {err:?}"
+        );
+
+        let path = dir.path().join("cave.stalx");
+        let project = LegacyProject::new("SidecarGuards".to_string(), None);
+        std::fs::write(
+            &path,
+            write_v18(&project, &LegacyExtras::default()).unwrap(),
+        )
+        .unwrap();
+        let target = dir.path().join("regular-target");
+        std::fs::write(&target, b"not a sidecar").unwrap();
+
+        for suffix in ["-wal", "-journal"] {
+            let sidecar = super::sidecar_of(&path, suffix);
+            std::os::unix::fs::symlink(&target, &sidecar).unwrap();
+            let err = super::open_path(&path, &opts).unwrap_err();
+            assert!(
+                matches!(err, LegacyError::Io(_)),
+                "expected Io error for symlinked {suffix}, got {err:?}"
+            );
+            std::fs::remove_file(&sidecar).unwrap();
+
+            let status = std::process::Command::new("mkfifo")
+                .arg(&sidecar)
+                .status()
+                .unwrap();
+            assert!(status.success(), "mkfifo sidecar failed");
+            let err = super::open_path(&path, &opts).unwrap_err();
+            assert!(
+                matches!(err, LegacyError::Io(_)),
+                "expected Io error for FIFO {suffix}, got {err:?}"
+            );
+            std::fs::remove_file(&sidecar).unwrap();
+        }
     }
 }

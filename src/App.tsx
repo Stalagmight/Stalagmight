@@ -110,6 +110,9 @@ function App() {
   // App is the only always-mounted host (the SpeleoDB tab is not on screen in
   // Plan/Export). SpeleoDivergenceDialog clears `divergence` on resolve/cancel.
   const speleoDivergence = useSpeleoStore((s) => s.divergence);
+  const speleoCanEdit = useSpeleoStore(
+    (s) => s.projectLinkKind === 'local' || s.link?.editState === 'editing',
+  );
   useEffect(() => {
     // Fire only on the transition to a pending divergence - deps intentionally OMIT
     // `activeDialog`. Re-running on every active-dialog change let an unresolved
@@ -267,11 +270,17 @@ function App() {
   useEffect(() => {
     if (project?.file_path && !loading.isLoading) {
       void checkHistoryDiscarded();
+    }
+  }, [project?.file_path, loading.isLoading, checkHistoryDiscarded]);
+
+  useEffect(() => {
+    if (project?.file_path && !loading.isLoading) {
       // The file's own status (`.stalx` v2): read-only because a newer
-      // Stalagmight made it, and the old-format conversion notice (taken once).
+      // Stalagmight made it, the old-format conversion notice (taken once),
+      // and any deferred unrecognised-shot-kind prompt once editing unlocks.
       void checkFileStatus();
     }
-  }, [project?.file_path, loading.isLoading, checkHistoryDiscarded, checkFileStatus]);
+  }, [project?.file_path, loading.isLoading, speleoCanEdit, checkFileStatus]);
 
   // Hide splash once config has loaded (or immediately if splash is disabled)
   useEffect(() => {

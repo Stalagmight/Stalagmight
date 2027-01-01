@@ -720,6 +720,7 @@ impl AppState {
         self.note_history_dropped(dropped);
         self.initial_save_deferred
             .store(false, std::sync::atomic::Ordering::Relaxed);
+        self.clear_unrecognised_shot_kinds();
         unrecognised_shot_kinds
     }
 
@@ -842,6 +843,31 @@ impl AppState {
         let (existing, written) =
             self.display_persist
                 .save_cache_display(&incoming_keys, &display, same_id);
+        let outgoing = proj_guard
+            .as_ref()
+            .filter(|p| {
+                p.file_path
+                    .as_deref()
+                    .is_some_and(|path| super::project_io::same_file(path, &dest))
+            })
+            .map_or_else(
+                || {
+                    if std::fs::symlink_metadata(&dest).is_ok() {
+                        super::speleodb_reload::OutgoingCacheState::Unknown
+                    } else {
+                        super::speleodb_reload::OutgoingCacheState::Absent
+                    }
+                },
+                |p| {
+                    super::speleodb_reload::OutgoingCacheState::Known(
+                        super::speleodb_reload::OutgoingCache {
+                            project: p,
+                            link: self.with_file(|file| file.speleo_link()),
+                            parity: self.with_file(|file| file.legacy_parity.clone()),
+                        },
+                    )
+                },
+            );
         let fingerprint = self.install_prepared(
             &mut prepared,
             &dest,
@@ -849,18 +875,7 @@ impl AppState {
             &display,
             &written,
             expected,
-            proj_guard
-                .as_ref()
-                .filter(|p| {
-                    p.file_path
-                        .as_deref()
-                        .is_some_and(|path| super::project_io::same_file(path, &dest))
-                })
-                .map(|p| super::speleodb_reload::OutgoingCache {
-                    project: p,
-                    link: self.with_file(|file| file.speleo_link()),
-                    parity: self.with_file(|file| file.legacy_parity.clone()),
-                }),
+            outgoing,
         )?;
         let io = if existing.is_some() {
             // Late toggles belong to the outgoing project only.

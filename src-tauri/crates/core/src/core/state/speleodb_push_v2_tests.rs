@@ -834,3 +834,234 @@ fn symlinked_cache_root_succeeds_on_publish_save_and_pull_and_preflight_blocks_p
         assert_eq!(decoded(&cached).project.name, "Pulled");
     });
 }
+
+#[test]
+fn confirmed_push_of_unordered_inherited_history_with_concurrent_edit_never_leaks_inherited_entry()
+{
+    use crate::persistence::stalx_v2::{History, RawJson};
+
+    crate::test_helpers::with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let _cache = TestCacheRoot::set(temp.path());
+
+        let (upload_seen_tx, upload_seen_rx) = std::sync::mpsc::channel::<()>();
+        let (release_upload_tx, release_upload_rx) = std::sync::mpsc::channel::<()>();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let log = Arc::clone(&seen);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("addr").port();
+        let endpoint = format!("http://127.0.0.1:{port}");
+        std::thread::spawn(move || {
+            let mut upload_count = 0usize;
+            while let Ok((mut stream, _)) = listener.accept() {
+                let request = read_request(&mut stream);
+                let line = request.lines().next().unwrap_or_default().to_owned();
+                let project = super::tests_support::sdk_fixture(&format!(
+                    r#"{{"id":"{ID}","name":"Remote","permission":"READ_AND_WRITE","active_mutex":{{"user":"{ME}"}}}}"#
+                ));
+                let (status, body) = if line.contains("/user/") {
+                    (
+                        200,
+                        super::tests_support::sdk_fixture(&format!(r#"{{"email":"{ME}"}}"#)),
+                    )
+                } else if line.contains("/revisions/") {
+                    let commits = match upload_count {
+                        0 => format!(r#"[{{"id":"{BASE}","parent_ids":[]}}]"#),
+                        1 => format!(
+                            r#"[{{"id":"{PUSHED}","parent_ids":["{BASE}"],"author_email":"{ME}"}},{{"id":"{BASE}","parent_ids":[]}}]"#
+                        ),
+                        _ => format!(
+                            r#"[{{"id":"9999999","parent_ids":["{PUSHED}"],"author_email":"{ME}"}},{{"id":"{PUSHED}","parent_ids":["{BASE}"],"author_email":"{ME}"}},{{"id":"{BASE}","parent_ids":[]}}]"#
+                        ),
+                    };
+                    (
+                        200,
+                        super::tests_support::sdk_fixture(&format!(r#"{{"commits":{commits}}}"#)),
+                    )
+                } else if line.contains("/upload/") {
+                    upload_count += 1;
+                    if let Ok(mut log) = log.lock() {
+                        log.uploads.push(request.clone());
+                    }
+                    if upload_count == 1 {
+                        let _ = upload_seen_tx.send(());
+                        let _ = release_upload_rx.recv_timeout(std::time::Duration::from_secs(30));
+                    }
+                    let sha = if upload_count == 1 { PUSHED } else { "9999999" };
+                    (
+                        200,
+                        format!(
+                            r#"{{"project":{project},"hexsha":"{sha}","files":["project.stalx"],"message":"Saved","browser_url":null}}"#
+                        ),
+                    )
+                } else {
+                    (200, project)
+                };
+                if let Ok(mut log) = log.lock() {
+                    log.lines.push(line);
+                }
+                let reply = format!(
+                    "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let path = cache_path_in(temp.path(), ID);
+        let link = SpeleoLink {
+            endpoint: endpoint.clone(),
+            project_id: ID.to_owned(),
+            project_name: "Remote".to_owned(),
+            base_commit_sha: Some(BASE.to_owned()),
+            has_unpushed_edits: true,
+            last_edit_at: Some("2024-01-01T00:00:00Z".to_owned()),
+            last_verify_at: Some(chrono::Utc::now().to_rfc3339()),
+            undo_mode: Some(UndoMode::Full),
+        };
+        let survey = line_survey("Remote");
+        let mut extras = extras_for(Some(&link));
+        let raw_entry = |ts: &str, name: &str| {
+            let timestamp = chrono::DateTime::parse_from_rfc3339(ts)
+                .expect("timestamp")
+                .with_timezone(&chrono::Utc);
+            RawJson::encode_history_entry(&crate::models::survey::HistoryEntry {
+                timestamp,
+                kind: "reverse_line".to_owned(),
+                label: name.to_owned(),
+                label_parts: Vec::new(),
+                refs: crate::models::survey::changeset::HistoryRefs::default(),
+                preview: crate::models::survey::changeset::RecordedPreview::default(),
+                changes: crate::models::survey::Changeset::default(),
+            })
+            .expect("valid raw history entry")
+        };
+        // Shuffled inherited timestamps: 2099 sits BEFORE 2024 so undo.back() is 2024.
+        extras.history = History {
+            undo: vec![
+                raw_entry("2023-01-01T00:00:00Z", "inherited-2023"),
+                raw_entry("2099-01-01T00:00:00Z", "inherited-2099"),
+                raw_entry("2024-01-01T00:00:00Z", "inherited-2024"),
+            ],
+            redo: Vec::new(),
+        };
+        extras.local.speleodb.unwound_from = Some(BASE.to_owned());
+        extras.local.speleodb.inherited_through = Some(
+            chrono::DateTime::parse_from_rfc3339("2099-01-01T00:00:00Z")
+                .expect("2099")
+                .with_timezone(&chrono::Utc),
+        );
+        write_file(&path, &survey, &extras);
+
+        let state = Arc::new(AppState::new().expect("state"));
+        assert!(state.open_project(path.clone()).success);
+        {
+            let mut session = state.speleodb.lock().expect("session");
+            session.endpoint = Some(endpoint.clone());
+            session.email = Some(ME.to_owned());
+            session.token_store = TokenStore::from_in_memory_token("tok-1");
+            session.rehydrate_attempted = true;
+        }
+        state.set_edit_enabled(true);
+        state.speleodb_note_lock_acquired(Some(ID));
+
+        let pusher = Arc::clone(&state);
+        let cache_for_thread = temp.path().to_path_buf();
+        let push_handle = std::thread::spawn(move || {
+            let _cache = TestCacheRoot::set(&cache_for_thread);
+            pusher.speleodb_push_only_acknowledged(Some("First push".to_owned()), true)
+        });
+
+        // Wait until the snapshot is in flight, then make a concurrent edit so
+        // the confirmed push persists `saved_history` while keeping the live edit.
+        let reached = upload_seen_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .is_ok();
+        if !reached {
+            let outcome = push_handle.join().expect("push thread");
+            assert!(reached, "the push never reached the upload: {outcome:?}");
+            return;
+        }
+        reverse_the_line(&state);
+        release_upload_tx.send(()).expect("release server reply");
+
+        let pushed = push_handle
+            .join()
+            .expect("push thread")
+            .expect("push landed");
+        // The edit made during the upload keeps the copy dirty, so the landed
+        // commit is reported as unconfirmed: BASE still moves to it.
+        assert!(
+            matches!(pushed, PushResult::PushUnconfirmed { .. }),
+            "{pushed:?}"
+        );
+        assert_eq!(
+            state
+                .speleodb_open_link()
+                .expect("linked")
+                .base_commit_sha
+                .as_deref(),
+            Some(PUSHED)
+        );
+
+        // On disk right after confirmed push: watermark cleared and 2099 purged.
+        let after_push = decoded(&path);
+        assert_eq!(after_push.extras.local.speleodb.inherited_through, None);
+        assert!(
+            after_push
+                .extras
+                .history
+                .undo
+                .iter()
+                .all(|e| !e.as_str().contains("inherited-2099")),
+            "saved_history must not retain inherited 2099 entry after clearing watermark: {:?}",
+            after_push.extras.history.undo
+        );
+
+        // Save the concurrent edit and reopen cleanly.
+        assert!(state.save_project(None).success);
+        let reopened = AppState::new().expect("reopen state");
+        assert!(reopened.open_project(path.clone()).success);
+        {
+            let mut session = reopened.speleodb.lock().expect("session");
+            session.endpoint = Some(endpoint);
+            session.email = Some(ME.to_owned());
+            session.token_store = TokenStore::from_in_memory_token("tok-1");
+            session.rehydrate_attempted = true;
+        }
+        reopened.set_edit_enabled(true);
+        reopened.speleodb_note_lock_acquired(Some(ID));
+
+        // Detached copy must not expose the inherited 2099 entry as local history.
+        let detached = temp.path().join("detached.stalx");
+        let saved_copy = reopened.execute(Command::SaveProject {
+            path: Some(detached.clone()),
+        });
+        assert!(saved_copy.success, "{:?}", saved_copy.error);
+        let detached_decoded = decoded(&detached);
+        assert!(
+            detached_decoded
+                .extras
+                .history
+                .undo
+                .iter()
+                .all(|e| !e.as_str().contains("inherited-")),
+            "detached copy leaked inherited history: {:?}",
+            detached_decoded.extras.history.undo
+        );
+
+        // Subsequent push must also never upload the inherited 2099 entry.
+        let second = reopened
+            .speleodb_push_only(Some("Second push".to_owned()))
+            .expect("second push");
+        assert!(matches!(second, PushResult::Pushed { .. }), "{second:?}");
+        let uploads = &seen.lock().expect("log").uploads;
+        assert_eq!(uploads.len(), 2);
+        assert!(
+            !uploads[1].contains("inherited-2099"),
+            "subsequent push must not expose inherited 2099 entry as local history"
+        );
+    });
+}

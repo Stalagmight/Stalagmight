@@ -4737,6 +4737,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "flate2",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

@@ -622,16 +622,36 @@ fn before_admission(f: &Function) -> &[String] {
 }
 
 /// The modules that `src` declares in files of their own, those a shipped build
-/// cannot compile left out.
-fn production_modules(src: &str) -> Vec<String> {
+/// cannot compile left out, each with the file its `#[path]` names, if any.
+fn module_declarations(src: &str) -> Vec<(String, Option<String>)> {
     let t = without_tests(&tokens(src));
     (0..t.len())
         .filter(|&i| tok(&t, i) == "mod" && tok(&t, i + 2) == ";")
-        .map(|i| tok(&t, i + 1).to_owned())
+        .map(|i| {
+            let path = i
+                .checked_sub(6)
+                .filter(|&a| {
+                    [tok(&t, a), tok(&t, a + 1), tok(&t, a + 2), tok(&t, a + 3)]
+                        == ["#", "[", "path", "="]
+                        && tok(&t, a + 5) == "]"
+                })
+                .and_then(|a| tok(&t, a + 4).strip_prefix('"'))
+                .map(str::to_owned);
+            (tok(&t, i + 1).to_owned(), path)
+        })
         .collect()
 }
 
-/// The production files of the `state` module: `mod.rs` and what it declares.
+/// The names of the modules [`module_declarations`] finds.
+fn production_modules(src: &str) -> Vec<String> {
+    module_declarations(src)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// The production files of the `state` module: `mod.rs`, what it declares, and
+/// the files those declare through `#[path]` in the same folder.
 fn state_sources() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/core/state");
     let read = |file: &str| {
@@ -644,10 +664,17 @@ fn state_sources() -> Vec<(String, String)> {
         .map(|module| format!("{module}.rs"))
         .map(|file| (file.clone(), read(&file)))
         .collect();
+    let mut nested = Vec::new();
     for (file, src) in &out {
-        let nested = production_modules(src);
-        assert!(nested.is_empty(), "{file}: teach the scan {nested:?}");
+        for (module, path) in module_declarations(src) {
+            let child = path.unwrap_or_else(|| panic!("{file}: teach the scan {module:?}"));
+            let child_src = read(&child);
+            let deeper = production_modules(&child_src);
+            assert!(deeper.is_empty(), "{child}: teach the scan {deeper:?}");
+            nested.push((child, child_src));
+        }
     }
+    out.extend(nested);
     out.push(("mod.rs".to_owned(), root));
     out
 }
@@ -919,7 +946,14 @@ fn code_a_shipped_build_can_compile_is_read() {
 fn the_files_read_are_the_production_modules() {
     let sources = state_sources();
     let read = |file: &str| sources.iter().any(|(name, _)| name == file);
-    for file in ["mod.rs", "commands.rs", "undo.rs", "warnings.rs"] {
+    // A module a production file declares through `#[path]` is read too.
+    for file in [
+        "mod.rs",
+        "commands.rs",
+        "undo.rs",
+        "warnings.rs",
+        "dive_plan_reanchor.rs",
+    ] {
         assert!(read(file), "{file}");
     }
     // Test code whose file name does not say so.

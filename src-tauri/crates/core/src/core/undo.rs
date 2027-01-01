@@ -314,7 +314,7 @@ impl UndoStack {
     }
 
     pub fn newest_stamp(&self) -> Option<DateTime<Utc>> {
-        self.undo.back().map(UndoEntry::timestamp)
+        self.undo.iter().map(UndoEntry::timestamp).max()
     }
 
     /// Record a new step: stamp it, encode it, push it, clear the redo
@@ -419,11 +419,20 @@ impl UndoStack {
     /// clear-on-push and the inherited cut) and the redo branch. Returns how
     /// many undo entries went.
     pub fn drop_entries_up_to(&mut self, cutoff: DateTime<Utc>) -> usize {
-        let keep_from = self.undo.partition_point(|e| e.timestamp() <= cutoff);
-        let dropped: usize = self.undo.drain(..keep_from).map(|e| e.bytes()).sum();
-        self.undo_bytes = self.undo_bytes.saturating_sub(dropped);
+        let mut dropped = 0usize;
+        let mut dropped_bytes = 0usize;
+        self.undo.retain(|entry| {
+            if entry.timestamp() <= cutoff {
+                dropped += 1;
+                dropped_bytes = dropped_bytes.saturating_add(entry.bytes());
+                false
+            } else {
+                true
+            }
+        });
+        self.undo_bytes = self.undo_bytes.saturating_sub(dropped_bytes);
         self.clear_redo();
-        keep_from
+        dropped
     }
 
     pub fn peek_undo(&self) -> Option<&UndoEntry> {

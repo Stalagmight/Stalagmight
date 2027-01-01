@@ -252,18 +252,23 @@ fn cut(
     }
     let mut dropped_total = 0_usize;
     let mut dropped_refs = DroppedReferences::default();
+    let mut moved_datum_starts = Vec::new();
     for (table, stations, rows) in STATIONS {
         check_deadline(expires)?;
         if columns(conn, table)?.is_empty() {
             continue;
         }
-        let (dropped, dropped_fixes) = follow(conn, table, stations, lines, expires)?;
+        let (dropped, dropped_fixes, moved_to_start) =
+            follow(conn, table, stations, lines, expires)?;
         dropped_total = dropped_total.saturating_add(dropped);
         match *table {
             "station_merges" => dropped_refs.station_merges = dropped,
             "loop_closures" => dropped_refs.loop_closures = dropped,
             "zero_datums" => dropped_refs.zero_datums = dropped,
-            "zero_datum_extras" => dropped_refs.gps_fixes = dropped_fixes,
+            "zero_datum_extras" => {
+                dropped_refs.gps_fixes = dropped_fixes;
+                moved_datum_starts = moved_to_start;
+            }
             "station_offsets" => dropped_refs.station_offsets = dropped,
             "station_comments" => dropped_refs.station_comments = dropped,
             "station_names" => dropped_refs.station_names = dropped,
@@ -277,7 +282,7 @@ fn cut(
         }
     }
     if has_column(conn, "zero_datum_extras", "in_zero_datums")? {
-        anchor_datums(conn, expires)?;
+        anchor_datums(conn, &moved_datum_starts, expires)?;
     }
     Ok((notes, dropped_total, dropped_refs))
 }
@@ -558,14 +563,14 @@ fn cut_line(
 }
 
 /// Point the rows of `table` at the pieces their stations are on now, and drop
-/// those whose station is gone. Returns `(dropped_rows, dropped_gps_fixes)`.
+/// those whose station is gone. Returns `(dropped_rows, dropped_gps_fixes, moved_to_start)`.
 fn follow(
     conn: &Connection,
     table: &str,
     stations: &[(&str, &str)],
     lines: &BTreeMap<i64, Line>,
     expires: Option<Instant>,
-) -> rusqlite::Result<(usize, usize)> {
+) -> rusqlite::Result<(usize, usize, Vec<(i64, i64)>)> {
     check_deadline(expires)?;
     let names = stations
         .iter()
@@ -603,6 +608,7 @@ fn follow(
         Some((piece.line, piece.holds(index)?))
     };
     let mut moves = Vec::new();
+    let mut moved_to_start = Vec::new();
     let mut dropped = 0;
     let mut dropped_fixes = 0;
     let mut delete_stmt = conn.prepare(&format!("DELETE FROM {table} WHERE rowid = ?1"))?;
@@ -613,6 +619,11 @@ fn follow(
         match was.iter().copied().map(now).collect::<Option<Vec<_>>>() {
             Some(is) if is == was => {}
             Some(is) => {
+                if table == "zero_datum_extras" {
+                    if let Some(&(to_line, 0)) = is.first() {
+                        moved_to_start.push((row, to_line));
+                    }
+                }
                 // Vacate stations moving onto new pieces first. Within a line,
                 // shift up from the high end and down from the low end.
                 let order: Vec<_> = was
@@ -658,13 +669,17 @@ fn follow(
         bound.push(row);
         update_stmt.execute(rusqlite::params_from_iter(bound.iter().copied()))?;
     }
-    Ok((dropped, dropped_fixes))
+    Ok((dropped, dropped_fixes, moved_to_start))
 }
 
 /// Bring the GPS table in line with the stations. It is ignored whole when a
 /// placement in it has no datum, and a row is ignored when the shot it names
 /// beside its station is not there: a piece's first station ends no shot now.
-fn anchor_datums(conn: &Connection, expires: Option<Instant>) -> rusqlite::Result<()> {
+fn anchor_datums(
+    conn: &Connection,
+    moved_to_start: &[(i64, i64)],
+    expires: Option<Instant>,
+) -> rusqlite::Result<()> {
     check_deadline(expires)?;
     conn.execute(
         "DELETE FROM zero_datum_extras WHERE in_zero_datums != 0 AND NOT EXISTS (
@@ -672,22 +687,12 @@ fn anchor_datums(conn: &Connection, expires: Option<Instant>) -> rusqlite::Resul
              AND d.station_index = zero_datum_extras.station_index)",
         [],
     )?;
-    if !has_column(conn, "zero_datum_extras", "shot_uuid")? {
-        return Ok(());
-    }
-    let moved: Vec<(i64, i64)> = conn
-        .prepare(
-            "SELECT position, section_id FROM zero_datum_extras
-             WHERE station_index = 0 AND shot_uuid IS NOT NULL",
-        )?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    if moved.is_empty() {
+    if moved_to_start.is_empty() || !has_column(conn, "zero_datum_extras", "shot_uuid")? {
         return Ok(());
     }
     let has_shot_uuid = has_column(conn, "shots", "uuid")?;
     let has_start_shot_uuid = has_column(conn, "zero_datum_extras", "start_shot_uuid")?;
-    for (idx, (position, line)) in moved.into_iter().enumerate() {
+    for (idx, &(rowid, line)) in moved_to_start.iter().enumerate() {
         if idx.is_multiple_of(DEADLINE_STRIDE) {
             check_deadline(expires)?;
         }
@@ -705,13 +710,14 @@ fn anchor_datums(conn: &Connection, expires: Option<Instant>) -> rusqlite::Resul
             };
             conn.execute(
                 "UPDATE zero_datum_extras SET shot_uuid = NULL, start_shot_uuid = ?1
-                 WHERE position = ?2",
-                params![first, position],
+                 WHERE rowid = ?2 AND station_index = 0 AND shot_uuid IS NOT NULL",
+                params![first, rowid],
             )?;
         } else {
             conn.execute(
-                "UPDATE zero_datum_extras SET shot_uuid = NULL WHERE position = ?1",
-                [position],
+                "UPDATE zero_datum_extras SET shot_uuid = NULL
+                 WHERE rowid = ?1 AND station_index = 0 AND shot_uuid IS NOT NULL",
+                [rowid],
             )?;
         }
     }

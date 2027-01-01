@@ -247,6 +247,9 @@ fn workspace_prepared_reload_commits_validated_bytes_and_preserves_each_editing_
             )
             .expect("prepare");
         let expected = crate::core::state::speleodb_cache::ReplaceGuard::capture("test", &dest).expect("guard");
+        let _cache = dest
+            .parent()
+            .map(crate::core::state::speleodb_local_state::TestCacheRoot::set);
         state
             .open_project_download(prepared, dest.clone(), consent, editing, expected)
             .expect("install");

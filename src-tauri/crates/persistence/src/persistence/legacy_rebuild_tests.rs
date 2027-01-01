@@ -1096,3 +1096,44 @@ fn older_schema_zero_datum_extras_without_start_shot_uuid_preserves_fixes_after_
     assert_eq!(migrated.project.datums[1].accuracy_m, Some(3.5));
     assert!((migrated.project.datums[1].gps.latitude - 20.501).abs() < 1e-9);
 }
+
+#[test]
+fn gap_on_line_a_does_not_reanchor_stale_station_zero_fix_on_intact_line_b() {
+    let dir = TempDir::new().unwrap();
+    let path = named_line(&dir, &[&[10., 15.], &[12.]]);
+    let lines: Vec<u32> = query(&path, "SELECT id FROM sections ORDER BY id");
+    let (line_a, line_b) = (lines[0], lines[1]);
+    let shot_a0_uuid: String = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT uuid FROM shots WHERE section_id = ?1 AND sequence_order = 0",
+            [line_a],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    // Line A loses shot 0 so its station 1 moves to station 0 and must be
+    // reanchored. Intact Line B has no gap, and carries a stale station-0 GPS
+    // fix with a non-null shot_uuid that must remain rejected.
+    sql(
+        &path,
+        &format!(
+            "DELETE FROM shots WHERE section_id = {line_a} AND sequence_order = 0;
+             INSERT INTO zero_datums (section_id, station_index, latitude, longitude, depth_reference)
+                 VALUES ({line_a}, 1, 20.5, -87.25, 0.0);
+             INSERT INTO zero_datum_extras
+                 (position, section_id, station_index, shot_uuid, in_zero_datums, latitude, longitude, depth_reference, accuracy_m, start_shot_uuid, entrance)
+             VALUES
+                 (0, {line_a}, 1, '{shot_a0_uuid}', 1, NULL, NULL, NULL, 2.5, NULL, 0),
+                 (1, {line_b}, 0, 'stale-shot-uuid', 0, 21.0, -88.0, 0.0, 4.0, NULL, 0);"
+        ),
+    );
+
+    let migrated = migrate_path(&path).unwrap();
+    assert_eq!(
+        migrated.project.datums.len(),
+        1,
+        "only the moved datum on line A should survive; stale fix on intact line B must stay rejected"
+    );
+    assert!((migrated.project.datums[0].gps.latitude - 20.5).abs() < 1e-9);
+}

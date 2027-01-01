@@ -212,6 +212,8 @@ pub struct LegacyParity {
     pub renamed_shot_uuids: BTreeMap<(LineId, String), String>,
     /// Surviving shot runs for each gap-repaired original line id.
     pub rebased_lines: BTreeMap<LineId, Vec<GapPieceRange>>,
+    /// Newly allocated line ids created by gap-split repair.
+    pub synthetic_piece_ids: BTreeSet<LineId>,
     /// Migration-time line geometry for resolving legacy pins before first save.
     pub initial_lines: Option<Arc<[LegacyLineSnapshot]>>,
 }
@@ -447,6 +449,7 @@ pub fn migrate(
                 .collect(),
             renamed_shot_uuids,
             rebased_lines: legacy.load.rebased_lines.clone(),
+            synthetic_piece_ids: legacy.load.split_line_parents.keys().copied().collect(),
             initial_lines: Some(Arc::from(
                 built
                     .project
@@ -905,6 +908,41 @@ struct HeaderExtraRow {
     gps: Option<crate::models::GpsCoordinates>,
 }
 
+/// Per-UUID byte cap when reading `zero_datum_extras` in header probes.
+const MAX_DATUM_EXTRA_UUID_BYTES: usize = 256;
+
+/// Cumulative UUID byte budget across all scanned `zero_datum_extras` rows.
+const MAX_DATUM_EXTRA_UUID_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+
+/// Read a bounded nullable UUID text column before allocating a `String`.
+/// Returns `Ok(Some(opt))` for NULL or valid text within caps, `Ok(None)` for
+/// non-text storage classes, and `Err` when a UUID or cumulative total exceeds caps.
+fn read_bounded_datum_uuid(
+    row: &rusqlite::Row<'_>,
+    col: usize,
+    budget: &mut usize,
+) -> Result<Option<Option<String>>, LegacyError> {
+    match row.get_ref(col).map_err(legacy_header_sql_error)? {
+        rusqlite::types::ValueRef::Null => Ok(Some(None)),
+        value => match value.as_str() {
+            Ok(text) => {
+                if text.len() > MAX_DATUM_EXTRA_UUID_BYTES {
+                    return Err(LegacyError::Corrupt(format!(
+                        "zero_datum_extras uuid exceeds the {MAX_DATUM_EXTRA_UUID_BYTES}-byte cap"
+                    )));
+                }
+                *budget = budget.checked_sub(text.len()).ok_or_else(|| {
+                    LegacyError::Corrupt(format!(
+                        "zero_datum_extras uuids exceed the {MAX_DATUM_EXTRA_UUID_TOTAL_BYTES}-byte budget"
+                    ))
+                })?;
+                Ok(Some(Some(text.to_owned())))
+            }
+            Err(_) => Ok(None),
+        },
+    }
+}
+
 fn read_validated_datum_extras(
     conn: &rusqlite::Connection,
     base: &[(Option<(u32, u32)>, Option<crate::models::GpsCoordinates>)],
@@ -944,6 +982,7 @@ fn read_validated_datum_extras(
     };
     let mut rows = stmt.query([limit]).map_err(sql)?;
     let mut scanned = 0usize;
+    let mut uuid_budget = MAX_DATUM_EXTRA_UUID_TOTAL_BYTES;
     let mut decoded: Vec<(i64, Option<HeaderExtraRow>)> = Vec::new();
     while let Some(row) = rows.next().map_err(sql)? {
         scanned = scanned.saturating_add(1);
@@ -951,6 +990,9 @@ fn read_validated_datum_extras(
             return Err(LegacyError::Corrupt(format!(
                 "zero_datum_extras exceeds the {max_datums}-row listing cap"
             )));
+        }
+        if u64::try_from(scanned).is_ok_and(|n| n > stations_total) {
+            return Ok(None);
         }
         if scanned.is_multiple_of(256) {
             check_deadline()?;
@@ -973,14 +1015,16 @@ fn read_validated_datum_extras(
             },
             _ => None,
         };
+        let shot_uuid = read_bounded_datum_uuid(row, 3, &mut uuid_budget)?;
+        let start_shot_uuid = read_bounded_datum_uuid(row, 8, &mut uuid_budget)?;
         let entry = match (
             row.get::<_, u32>(1),
             row.get::<_, u32>(2),
-            row.get::<_, Option<String>>(3),
-            row.get::<_, Option<String>>(8),
+            shot_uuid,
+            start_shot_uuid,
             gps,
         ) {
-            (Ok(line_id), Ok(station_index), Ok(shot_uuid), Ok(start_shot_uuid), Some(gps)) => {
+            (Ok(line_id), Ok(station_index), Some(shot_uuid), Some(start_shot_uuid), Some(gps)) => {
                 Some(HeaderExtraRow {
                     position,
                     line_id,
@@ -994,7 +1038,7 @@ fn read_validated_datum_extras(
         };
         decoded.push((position, entry));
     }
-    if decoded.is_empty() || u64::try_from(decoded.len()).is_ok_and(|n| n > stations_total) {
+    if decoded.is_empty() {
         return Ok(None);
     }
     // An unindexed position must never make SQLite sort an unbounded table.

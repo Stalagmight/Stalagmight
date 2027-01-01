@@ -2672,6 +2672,8 @@ mod legacy {
                 let state = open(&w.path);
                 assert!(state.delete_project(w.path.clone()).success);
             } else {
+                let _cache =
+                    super::super::super::speleodb_local_state::TestCacheRoot::set(dir.path());
                 let state = AppState::new().unwrap();
                 let link = fixture_link("https://example.org", false);
                 let prepared = state
@@ -2970,6 +2972,7 @@ mod legacy {
         crate::app_dirs::init_for_test();
         for rename in [false, true] {
             let dir = TempDir::new().unwrap();
+            let _cache = super::super::super::speleodb_local_state::TestCacheRoot::set(dir.path());
             let w = write_legacy(&dir);
             let (plans, id) = plan_on_line_ends(&w, &dir);
             let outgoing = project_of(&open(&w.path));
@@ -3050,6 +3053,249 @@ mod legacy {
             );
             assert_line_end_pins_land(&w, &plans, id);
         }
+    }
+
+    #[test]
+    fn replacing_legacy_cache_with_upstream_shot_insertion_and_discarded_edits_resolves_against_incoming(
+    ) {
+        use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+        use crate::core::state::stalx_fixtures::{
+            fixture_link, write_legacy_link_only, write_v2_project,
+        };
+        crate::app_dirs::init_for_test();
+        for incoming_is_legacy in [true, false] {
+            let dir = TempDir::new().unwrap();
+            let _cache = super::super::super::speleodb_local_state::TestCacheRoot::set(dir.path());
+            let w = write_legacy(&dir);
+            let (plans, id) = plan_on_line_ends(&w, &dir);
+            let link = fixture_link("https://example.org", false);
+            write_legacy_link_only(&w.path, &link);
+
+            // Build incoming revision with a new shot inserted at the start of K,
+            // shifting every migrated station id on K by +1.
+            let source = dir.path().join("incoming.stalx");
+            let mut incoming_legacy =
+                stalagmight_legacy::open_path(&w.path, &stalagmight_legacy::OpenOptions::default())
+                    .unwrap()
+                    .project;
+            let k_line = incoming_legacy.get_line_mut(w.k).unwrap();
+            let mut prepended = k_line.shots[0].clone();
+            prepended.id = 99;
+            prepended.uuid = Some("99999999-9999-4999-8999-999999999999".to_string());
+            prepended.length = 4.5;
+            prepended.azimuth_in = 15.0;
+            prepended.azimuth_out = 15.0;
+            k_line.shots.insert(0, prepended);
+            let expected_origin = legacy_xy(&incoming_legacy, StationRef::new(w.k, 6));
+            let expected_endpoint = legacy_xy(&incoming_legacy, StationRef::new(w.k, 1));
+            let incoming_legacy_bytes = stalagmight_legacy::write_v18(
+                &incoming_legacy,
+                &stalagmight_legacy::LegacyExtras::default(),
+            )
+            .unwrap();
+            if incoming_is_legacy {
+                std::fs::write(&source, &incoming_legacy_bytes).unwrap();
+            } else {
+                let migrated_in =
+                    crate::persistence::migrate::migrate_bytes(&incoming_legacy_bytes).unwrap();
+                write_v2_project(&source, &migrated_in.project, Some(&link));
+            }
+
+            // Open the outgoing legacy cache and make destructive unsaved live
+            // edits (delete all shots) before discarding it in favour of incoming.
+            let state = open(&w.path);
+            state.set_edit_enabled(true);
+            let live_shot_ids: Vec<u32> = project_of(&state)
+                .line(w.k)
+                .unwrap()
+                .shots
+                .iter()
+                .map(|s| s.id)
+                .collect();
+            for shot_id in live_shot_ids {
+                assert!(
+                    state
+                        .execute(Command::DeleteShot {
+                            line_id: w.k,
+                            shot_id,
+                        })
+                        .success
+                );
+            }
+            assert!(project_of(&state).line(w.k).unwrap().shots.is_empty());
+
+            let prepared = state
+                .prepare_download(
+                    &source,
+                    link.clone(),
+                    InheritedUndo::Drop,
+                    &crate::persistence::stalx_v2::DecodeOptions::default(),
+                )
+                .unwrap();
+            state
+                .replace_cache_for_session(
+                    prepared,
+                    &w.path,
+                    &link.project_id,
+                    LocalEditsPolicy::Discard,
+                    state.speleodb_session_generation(),
+                )
+                .unwrap();
+
+            let reopened = open(&w.path);
+            let loaded = reopened.load_dive_plan(id).unwrap();
+            assert_eq!(
+                loaded.stale_ref_count, 0,
+                "incoming_is_legacy={incoming_is_legacy}: pins must survive upstream insertion and discarded live edits"
+            );
+            let proj = project_of(&reopened);
+            let origin_ref = loaded.snapshot.origin.unwrap();
+            let endpoint_ref = loaded.snapshot.endpoint.unwrap();
+            assert_eq!(origin_ref, StationRef::new(w.k, 6));
+            assert_eq!(endpoint_ref, StationRef::new(w.k, 1));
+            assert!(
+                near(xy(&proj, origin_ref), expected_origin),
+                "incoming_is_legacy={incoming_is_legacy}: origin jumped after upstream insertion"
+            );
+            assert!(
+                near(xy(&proj, endpoint_ref), expected_endpoint),
+                "incoming_is_legacy={incoming_is_legacy}: endpoint jumped after upstream insertion"
+            );
+            let row = PlnxStore::open_read_only(&plans)
+                .unwrap()
+                .get(id)
+                .unwrap()
+                .unwrap();
+            let persisted: PersistedDivePlanSnapshot = from_disk_str(&row.snapshot_json).unwrap();
+            assert!(persisted.anchors().all(|a| !written_by_legacy(a)));
+        }
+    }
+
+    #[test]
+    fn deleting_highest_line_and_splitting_predecessor_keeps_stale_pins_stale() {
+        use crate::models::{StationAnchor, StationKey};
+        crate::app_dirs::init_for_test();
+        let dir = TempDir::new().unwrap();
+        let mut p = Legacy::new("SplitHole".to_string(), None);
+        let line_a = legacy_line(&mut p, turning(4));
+        let line_b = legacy_line(&mut p, vec![shot(45.0, 5.0)]);
+        assert_eq!(line_b, line_a + 1);
+        p.ensure_shot_uuids();
+        let created_at = p.created_at.to_rfc3339();
+
+        // Save stale legacy pins referencing the highest line (line_b) using
+        // LineStart, positional Index, and a shotless legacy Pair anchor.
+        let path = dir.path().join("split-hole.stalx");
+        std::fs::write(
+            &path,
+            stalagmight_legacy::write_v18(&p, &stalagmight_legacy::LegacyExtras::default())
+                .unwrap(),
+        )
+        .unwrap();
+        // Delete highest line (leaving no surviving credits) and punch a gap in
+        // line_a so gap-split repair allocates line_b as a synthetic piece id.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "DELETE FROM shots WHERE section_id = {line_b};
+                 DELETE FROM sections WHERE id = {line_b};
+                 DELETE FROM shot_credits WHERE section_id = {line_b};
+                 DELETE FROM credit_sections WHERE section_id = {line_b};
+                 DELETE FROM shots WHERE section_id = {line_a} AND sequence_order = 1;"
+            ))
+            .unwrap();
+
+        let plnx = path.with_extension("plnx");
+        let id = {
+            let store = PlnxStore::open(&plnx).unwrap();
+            store.ensure_identity(&created_at, "SplitHole").unwrap();
+            let snapshot = PersistedDivePlanSnapshot {
+                origin: Some(StoredAnchor::Legacy(StationKey {
+                    line_id: line_b,
+                    anchor: StationAnchor::LineStart,
+                })),
+                endpoint: Some(StoredAnchor::Legacy(StationKey::positional(line_b, 0))),
+                waypoints: vec![StoredAnchor::Pair(PlanAnchor {
+                    line_id: line_b,
+                    a: None,
+                    b: None,
+                    after_a: true,
+                    parity: false,
+                    parity_b: None,
+                    terminal_shot_length_bits: None,
+                    station: None,
+                })],
+                diver: default_diver(),
+                cylinders: Vec::new(),
+                gas_config: GasConfig::default(),
+                stage_drop_overrides: Vec::new(),
+                marked_points: Vec::new(),
+                segments: Vec::new(),
+            };
+            store
+                .insert("Stale", "now", 2, &to_disk_string(&snapshot).unwrap())
+                .unwrap()
+                .id
+        };
+
+        let state = open(&path);
+        // Confirm gap-split allocated the deleted highest line id as synthetic piece.
+        assert!(project_of(&state).line(line_b).is_some());
+        assert!(state.with_file(|f| f
+            .legacy_parity
+            .as_ref()
+            .is_some_and(|lp| lp.synthetic_piece_ids.contains(&line_b))));
+
+        let before_save = state.load_dive_plan(id).unwrap();
+        assert_eq!(before_save.snapshot.origin, None);
+        assert_eq!(before_save.snapshot.endpoint, None);
+        assert!(before_save.snapshot.waypoints.is_empty());
+        assert_eq!(before_save.stale_ref_count, 3);
+
+        assert!(state.execute(Command::SaveProject { path: None }).success);
+        let reopened = open(&path);
+        let after_reopen = reopened.load_dive_plan(id).unwrap();
+        assert_eq!(after_reopen.snapshot.origin, None);
+        assert_eq!(after_reopen.snapshot.endpoint, None);
+        assert!(after_reopen.snapshot.waypoints.is_empty());
+        assert_eq!(after_reopen.stale_ref_count, 3);
+    }
+
+    #[test]
+    fn deleting_open_legacy_project_with_unsaved_shot_deletions_preserves_pins_on_restore() {
+        crate::app_dirs::init_for_test();
+        let dir = TempDir::new().unwrap();
+        let w = write_legacy(&dir);
+        let (plans, id) = plan_on_line_ends(&w, &dir);
+        let untouched_stalx = std::fs::read(&w.path).unwrap();
+
+        let state = open(&w.path);
+        let shot_ids: Vec<u32> = project_of(&state)
+            .line(w.k)
+            .unwrap()
+            .shots
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        for shot_id in shot_ids {
+            assert!(
+                state
+                    .execute(Command::DeleteShot {
+                        line_id: w.k,
+                        shot_id,
+                    })
+                    .success
+            );
+        }
+        assert!(project_of(&state).line(w.k).unwrap().shots.is_empty());
+
+        assert!(state.delete_project(w.path.clone()).success);
+        assert!(!w.path.exists());
+
+        // Restore the untouched legacy .stalx and reopen: the baseline-upgraded
+        // pins must still place at their original line-end coordinates.
+        std::fs::write(&w.path, &untouched_stalx).unwrap();
+        assert_upgraded_pins_land(&w, &plans, id, false);
     }
 
     #[test]
@@ -3197,6 +3443,12 @@ mod legacy {
     /// The plan's anchors are in this build's form, and reopened as version 2
     /// (no record parity) both ends land on their stations.
     fn assert_line_end_pins_land(w: &Written, plnx: &Path, id: i64) {
+        assert_upgraded_pins_land(w, plnx, id, true);
+    }
+
+    /// [`assert_line_end_pins_land`], with the survey reopened as version 2
+    /// (`converted`) or still as the 0.6.0 file it was.
+    fn assert_upgraded_pins_land(w: &Written, plnx: &Path, id: i64, converted: bool) {
         let row = PlnxStore::open(plnx).unwrap().get(id).unwrap().unwrap();
         let upgraded: PersistedDivePlanSnapshot = from_disk_str(&row.snapshot_json).unwrap();
         assert!(
@@ -3208,7 +3460,7 @@ mod legacy {
             "not a user edit"
         );
         let reopened = open(&w.path);
-        assert!(reopened.with_file(|f| f.legacy_parity.is_none()));
+        assert_eq!(reopened.with_file(|f| f.legacy_parity.is_none()), converted);
         let loaded = reopened.load_dive_plan(id).unwrap();
         assert_eq!(loaded.stale_ref_count, 0);
         let project = project_of(&reopened);
@@ -4408,6 +4660,7 @@ fn unreadable_plnx_does_not_block_discard_pull_or_open_legacy_delete() {
     crate::test_helpers::with_isolated_config(|| {
         // 1. Garbage `.plnx` does not block a SpeleoDB Discard pull.
         let pull_dir = TempDir::new().unwrap();
+        let _cache = super::super::speleodb_local_state::TestCacheRoot::set(pull_dir.path());
         let dest = pull_dir.path().join("project.stalx");
         let source = pull_dir.path().join("download.stalx");
         let mut legacy_proj = stalagmight_legacy::LegacyProject::new("Remote".to_string(), None);

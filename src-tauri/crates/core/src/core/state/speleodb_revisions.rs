@@ -57,6 +57,7 @@ fn downloaded_revision_undo_mode_with_limits(
             source,
             &legacy_link::ReadOptions {
                 recover: false,
+                max_file_bytes: u64::try_from(value_limit).unwrap_or(0),
                 max_value_bytes: Some(value_limit),
                 deadline: Some(deadline),
             },
@@ -904,6 +905,7 @@ mod tests {
     fn a_save_carries_the_unwind_chain_position_onto_the_fresh_file() {
         crate::test_helpers::with_isolated_config(|| {
             let (state, temp) = linked_state();
+            let _cache = super::super::speleodb_local_state::TestCacheRoot::set(temp.path());
             let path = temp.path().join("linked.stalx");
             state.speleodb_set_unwound_from(Some("abc1234"));
             state.speleodb_set_inherited_through(Some("2026-11-09T10:00:00Z"));
@@ -1068,6 +1070,7 @@ mod tests {
         use super::super::stalx_fixtures::{decoded, seed_with_history};
         crate::test_helpers::with_isolated_config(|| {
             let (state, temp) = linked_state();
+            let _cache = super::super::speleodb_local_state::TestCacheRoot::set(temp.path());
             let path = temp.path().join("linked.stalx");
             let native = temp.path().join("revision.stalx");
             let link = fixture_link("Linked", Some(UndoMode::Full));

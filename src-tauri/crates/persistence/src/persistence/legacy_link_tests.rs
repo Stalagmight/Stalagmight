@@ -448,3 +448,37 @@ fn default_options_cap_oversized_speleo_link_and_display_settings() {
         "{err}"
     );
 }
+
+#[test]
+fn max_file_bytes_bounds_copy_and_pager_for_read_only_and_recover() {
+    let dir = tempfile::tempdir().expect("temp");
+    let path = write_legacy(
+        dir.path(),
+        "bounded.stalx",
+        Some(old_link(Some(OldMode::Full), false)),
+    );
+    let file_len = std::fs::metadata(&path).expect("meta").len();
+    assert!(file_len > 4096);
+
+    for recover in [false, true] {
+        let too_small = ReadOptions {
+            recover,
+            max_file_bytes: file_len - 1,
+            ..ReadOptions::default()
+        };
+        assert!(
+            read_link(&path, &too_small).is_err(),
+            "recover={recover}: file larger than max_file_bytes must be refused"
+        );
+
+        let exact = ReadOptions {
+            recover,
+            max_file_bytes: file_len,
+            ..ReadOptions::default()
+        };
+        let link = read_link(&path, &exact)
+            .expect("exact max_file_bytes should succeed")
+            .expect("linked");
+        assert_eq!(link.undo_mode, Some(UndoMode::Full));
+    }
+}

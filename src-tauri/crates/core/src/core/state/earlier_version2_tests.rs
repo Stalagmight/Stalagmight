@@ -218,6 +218,7 @@ fn an_earlier_revision_is_converted_on_install() {
     crate::test_helpers::with_isolated_config(|| {
         crate::app_dirs::init_for_test();
         let dir = TempDir::new().unwrap();
+        let _cache = super::speleodb_local_state::TestCacheRoot::set(&dir.path().join("cache"));
         let source = write_earlier(dir.path(), "download");
         let dest = dir.path().join("cache").join("project.stalx");
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();

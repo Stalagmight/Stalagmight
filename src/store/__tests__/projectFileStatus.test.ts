@@ -11,7 +11,9 @@ import { useSpeleoStore } from '../speleoStore';
 import { useUIStore } from '../uiStore';
 import { editingBlockedReasonNow, isEditingBlockedNow } from '../../hooks/useEditingBlocked';
 import { FILE_STATUS_CLEARED, selectOnlyConversionUnsaved, selectProjectModified } from '../projectFileStatusActions';
+import { askAboutUnrecognisedShotKinds } from '../unrecognisedShotKinds';
 import type { ConversionNoticeView } from '../../types/ipc/ConversionNoticeView';
+import type { UnrecognisedShotKind } from '../../types/ipc/UnrecognisedShotKind';
 
 const ipc = vi.hoisted(() => vi.fn());
 vi.mock('../../utils/ipc', () => ({ invokeIpc: ipc }));
@@ -313,5 +315,54 @@ describe('a survey the open changed', () => {
     useProjectStore.setState({ ...FILE_STATUS_CLEARED, project: { file_path: '/b.stalx', created_at: 't1' } as never });
     await check;
     expect(modified()).toBe(false);
+  });
+});
+
+describe('unrecognised shot kinds IPC serialization', () => {
+  const sampleShot: UnrecognisedShotKind = {
+    line_id: 0,
+    shot_id: 1,
+    shot_number: 2,
+    line_name: 'Main',
+    raw_value: '7',
+  };
+
+  it('serializes loadingId as a JSON-safe number from both checkFileStatus and bigint callers', async () => {
+    const payloads: string[] = [];
+    ipc.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      const encoded = JSON.stringify(args ?? null);
+      if (command === 'take_unrecognised_shot_kinds') {
+        payloads.push(encoded);
+        return [sampleShot];
+      }
+      return null;
+    });
+
+    useUIStore.setState({ activeDialog: null, dialogData: {} });
+    await useProjectStore.getState().checkFileStatus();
+    expect(payloads).toEqual(['{"loadingId":0}']);
+    expect(useUIStore.getState().activeDialog).toBe('unrecognised-shot-kind');
+    expect(useUIStore.getState().dialogData.shots).toEqual([sampleShot]);
+
+    useUIStore.setState({ activeDialog: null, dialogData: {} });
+    await askAboutUnrecognisedShotKinds(42n, () => true);
+    expect(payloads).toEqual(['{"loadingId":0}', '{"loadingId":42}']);
+    expect(useUIStore.getState().activeDialog).toBe('unrecognised-shot-kind');
+    expect(useUIStore.getState().dialogData.shots).toEqual([sampleShot]);
+  });
+
+  it('skips IPC when loadingId is outside the safe non-negative integer range', async () => {
+    ipc.mockImplementation(async (_command: string, args?: Record<string, unknown>) => {
+      JSON.stringify(args ?? null);
+      return [sampleShot];
+    });
+    useUIStore.setState({ activeDialog: null, dialogData: {} });
+
+    await askAboutUnrecognisedShotKinds(BigInt(Number.MAX_SAFE_INTEGER) + 1n, () => true);
+    await askAboutUnrecognisedShotKinds(-1n, () => true);
+    await askAboutUnrecognisedShotKinds(Number.NaN, () => true);
+
+    expect(ipc).not.toHaveBeenCalled();
+    expect(useUIStore.getState().activeDialog).toBeNull();
   });
 });

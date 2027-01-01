@@ -1987,3 +1987,106 @@ fn legacy_header_on_cleanly_closed_wal_db_leaves_no_sidecars() {
     assert!(!wal.exists(), "legacy_header must not create -wal");
     assert!(!shm.exists(), "legacy_header must not create -shm");
 }
+
+#[test]
+fn legacy_header_caps_datum_extra_uuid_memory_and_bails_past_stations_total() {
+    // Line with 25 shots (26 stations) so rows stay below stations_total while
+    // testing oversized shot_uuid values across many rows.
+    let mut p = project();
+    let shots: Vec<_> = (0..25).map(|i| (f64::from(i), 5.0)).collect();
+    let id = line(&mut p, "Main", &shots);
+    p.set_zero_datum(at(id, 0), GpsCoordinates::new(20., -87., 0.).unwrap())
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let oversized_path = dir.path().join("oversized-uuids.stalx");
+    std::fs::write(
+        &oversized_path,
+        write_v18(&p, &LegacyExtras::default()).unwrap(),
+    )
+    .unwrap();
+    {
+        let conn = rusqlite::Connection::open(&oversized_path).unwrap();
+        let huge = "x".repeat(4096);
+        for pos in 1..=20 {
+            conn.execute(
+                "INSERT INTO zero_datum_extras
+                    (position, section_id, station_index, shot_uuid, in_zero_datums, latitude, longitude, depth_reference, start_shot_uuid)
+                 VALUES (?1, ?2, ?3, ?4, 0, 20.1, -87.1, 0.0, NULL)",
+                rusqlite::params![pos, id, pos, huge],
+            )
+            .unwrap();
+        }
+    }
+    let err = super::legacy_header(&oversized_path).unwrap_err();
+    assert!(
+        err.to_string().contains("256-byte cap"),
+        "expected per-UUID cap refusal, got: {err}"
+    );
+
+    // Oversized start_shot_uuid is also refused before allocation.
+    let oversized_start = dir.path().join("oversized-start-uuid.stalx");
+    std::fs::write(
+        &oversized_start,
+        write_v18(&p, &LegacyExtras::default()).unwrap(),
+    )
+    .unwrap();
+    rusqlite::Connection::open(&oversized_start)
+        .unwrap()
+        .execute(
+            "INSERT INTO zero_datum_extras
+                (position, section_id, station_index, shot_uuid, in_zero_datums, latitude, longitude, depth_reference, start_shot_uuid)
+             VALUES (0, ?1, 0, NULL, 1, NULL, NULL, NULL, ?2)",
+            rusqlite::params![id, "s".repeat(512)],
+        )
+        .unwrap();
+    let err = super::legacy_header(&oversized_start).unwrap_err();
+    assert!(
+        err.to_string().contains("256-byte cap"),
+        "expected start_shot_uuid cap refusal, got: {err}"
+    );
+
+    // When rows exceed stations_total, read_validated_datum_extras bails early
+    // before reading later poisoned rows and falls back to zero_datums.
+    let mut small = project();
+    let sid = line(&mut small, "Small", &[(0.0, 5.0)]);
+    small
+        .set_zero_datum(at(sid, 0), GpsCoordinates::new(20., -87., 0.).unwrap())
+        .unwrap();
+    let over_stations = dir.path().join("over-stations.stalx");
+    std::fs::write(
+        &over_stations,
+        write_v18(&small, &LegacyExtras::default()).unwrap(),
+    )
+    .unwrap();
+    {
+        let conn = rusqlite::Connection::open(&over_stations).unwrap();
+        // stations_total = 2 (1 shot); insert 3 rows so row 3 triggers early bail
+        // before decoding row 3's oversized UUID.
+        conn.execute(
+            "INSERT INTO zero_datum_extras
+                (position, section_id, station_index, shot_uuid, in_zero_datums, latitude, longitude, depth_reference, start_shot_uuid)
+             VALUES (0, ?1, 0, NULL, 1, NULL, NULL, NULL, NULL)",
+            [sid],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO zero_datum_extras
+                (position, section_id, station_index, shot_uuid, in_zero_datums, latitude, longitude, depth_reference, start_shot_uuid)
+             VALUES (1, ?1, 1, 'ok-uuid', 0, 20.1, -87.1, 0.0, NULL)",
+            [sid],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO zero_datum_extras
+                (position, section_id, station_index, shot_uuid, in_zero_datums, latitude, longitude, depth_reference, start_shot_uuid)
+             VALUES (2, ?1, 1, ?2, 0, 20.2, -87.2, 0.0, NULL)",
+            rusqlite::params![sid, "y".repeat(4096)],
+        )
+        .unwrap();
+    }
+    let summary = super::legacy_header(&over_stations)
+        .unwrap()
+        .summary
+        .unwrap();
+    assert_eq!(summary.bounds, Some([-87., 20., -87., 20.]));
+}

@@ -37,6 +37,12 @@ pub(super) struct OutgoingCache<'a> {
     pub(super) parity: Option<LegacyParity>,
 }
 
+pub(super) enum OutgoingCacheState<'a> {
+    Absent,
+    Unknown,
+    Known(OutgoingCache<'a>),
+}
+
 #[cfg(test)]
 thread_local! {
     pub(super) static INSTALLED_CACHE: std::cell::Cell<Option<Fingerprint>> = const { std::cell::Cell::new(None) };
@@ -103,7 +109,7 @@ impl AppState {
         display: &BTreeMap<String, String>,
         written: &DisplayWrite,
         expected: ReplaceGuard,
-        outgoing: Option<OutgoingCache<'_>>,
+        outgoing: OutgoingCacheState<'_>,
     ) -> Result<Fingerprint, SpeleoDbError> {
         if !written.persisted() {
             prepared.extras.local.display = super::display_settings::legacy_display(display);
@@ -114,51 +120,60 @@ impl AppState {
                 // Only transfer existing cache plans when replacing the same
                 // managed SpeleoDB project lineage, never an unrelated or
                 // unlinked file being discarded.
-                if let Some(outgoing) = outgoing.filter(|o| {
-                    o.link.as_ref().is_some_and(|link| {
-                        link.project_id == prepared.link.project_id
-                            && crate::speleodb::auth::same_server(
-                                &link.endpoint,
-                                &prepared.link.endpoint,
-                            )
-                    })
-                }) {
-                    match super::dive_plan::transfer_cache_plans_for_install(
-                        dest,
-                        outgoing.project,
-                        outgoing.parity.as_ref(),
-                        &prepared.project,
-                    ) {
-                        Ok(Some(plans)) => return Ok(Some(plans)),
-                        Ok(None) => {}
-                        Err(super::dive_plan::CachePlanError::Unreadable(error)) => {
-                            tracing::warn!(
-                                %error,
-                                path = ?dest,
-                                "Could not read dive plans during cache install; proceeding"
-                            );
+                match outgoing {
+                    OutgoingCacheState::Known(outgoing) => {
+                        let same_lineage = outgoing.link.as_ref().is_some_and(|link| {
+                            link.project_id == prepared.link.project_id
+                                && crate::speleodb::auth::same_server(
+                                    &link.endpoint,
+                                    &prepared.link.endpoint,
+                                )
+                        });
+                        if !same_lineage {
                             return Ok(None);
                         }
-                        Err(super::dive_plan::CachePlanError::UpgradeFailed(error)) => {
-                            return Err(error);
+                        match super::dive_plan::transfer_cache_plans_for_install(
+                            dest,
+                            outgoing.project,
+                            outgoing.parity.as_ref(),
+                            &prepared.project,
+                            prepared.legacy_parity.as_ref(),
+                        ) {
+                            Ok(plans) => Ok(plans),
+                            Err(super::dive_plan::CachePlanError::Unreadable(error)) => {
+                                tracing::warn!(
+                                    %error,
+                                    path = ?dest,
+                                    "Could not read dive plans during cache install; proceeding"
+                                );
+                                Ok(None)
+                            }
+                            Err(super::dive_plan::CachePlanError::UpgradeFailed(error)) => {
+                                Err(error)
+                            }
                         }
                     }
-                }
-                match super::dive_plan::upgrade_cache_plans_for_install(
-                    dest,
-                    &prepared.project,
-                    prepared.legacy_parity.as_ref(),
-                ) {
-                    Ok(plans) => Ok(plans),
-                    Err(super::dive_plan::CachePlanError::Unreadable(error)) => {
-                        tracing::warn!(
-                            %error,
-                            path = ?dest,
-                            "Could not read dive plans during cache install; proceeding"
-                        );
-                        Ok(None)
+                    OutgoingCacheState::Unknown => Ok(None),
+                    OutgoingCacheState::Absent => {
+                        match super::dive_plan::upgrade_cache_plans_for_install(
+                            dest,
+                            &prepared.project,
+                            prepared.legacy_parity.as_ref(),
+                        ) {
+                            Ok(plans) => Ok(plans),
+                            Err(super::dive_plan::CachePlanError::Unreadable(error)) => {
+                                tracing::warn!(
+                                    %error,
+                                    path = ?dest,
+                                    "Could not read dive plans during cache install; proceeding"
+                                );
+                                Ok(None)
+                            }
+                            Err(super::dive_plan::CachePlanError::UpgradeFailed(error)) => {
+                                Err(error)
+                            }
+                        }
                     }
-                    Err(super::dive_plan::CachePlanError::UpgradeFailed(error)) => Err(error),
                 }
             })
         });

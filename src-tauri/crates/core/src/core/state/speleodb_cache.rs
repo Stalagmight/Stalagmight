@@ -493,6 +493,9 @@ mod tests {
         policy: LocalEditsPolicy,
         undo: InheritedUndo,
     ) -> Result<(), SpeleoDbError> {
+        let _cache = dest
+            .parent()
+            .map(super::super::speleodb_local_state::TestCacheRoot::set);
         let prepared = state.prepare_download(
             source,
             fixture_link("http://x/", false),
@@ -511,6 +514,7 @@ mod tests {
     #[test]
     fn protected_install_refuses_changes_after_inspection() {
         let temp = tempfile::tempdir().expect("temp");
+        let _cache = super::super::speleodb_local_state::TestCacheRoot::set(temp.path());
         let state = AppState::new().expect("state");
         let dest = temp.path().join("project.stalx");
         for present in [false, true] {

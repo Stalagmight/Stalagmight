@@ -298,10 +298,19 @@ pub(super) enum CachedLink {
 /// disagree about what counts as unreadable; a legacy copy with a hot journal is
 /// unreadable by rule ([`LegacyRead::HotJournalUnreadable`]).
 pub(super) fn read_cached_link(path: &Path) -> CachedLink {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return CachedLink::Unreadable,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CachedLink::Absent,
+        Err(_) => return CachedLink::Unreadable,
+    }
     match probe_link(path, LegacyRead::HotJournalUnreadable) {
         FileLink::Read(Some(link)) => CachedLink::Linked(link),
         FileLink::Missing => CachedLink::Absent,
-        FileLink::Read(None) if std::fs::metadata(path).is_ok_and(|meta| meta.len() == 0) => {
+        FileLink::Read(None)
+            if std::fs::symlink_metadata(path)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == 0) =>
+        {
             CachedLink::Absent
         }
         FileLink::Read(None) => CachedLink::Unlinked,
@@ -1680,6 +1689,28 @@ mod tests {
                 .expect("a missing file is known")
                 .lock_claimed_here,
             "the single-file form says the same"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_cached_link_and_guard_local_edits_refuse_symlinked_cache_file() {
+        let temp = tempfile::TempDir::new().expect("temp");
+        let real_clean = temp.path().join("clean-target.stalx");
+        seed_elsewhere(&real_clean, ID_A, "Clean Target", false);
+        let cache_dir = temp.path().join("cache").join(ID_A);
+        std::fs::create_dir_all(&cache_dir).expect("mkdir");
+        let symlink_cache = cache_dir.join(CACHE_STALX);
+        std::os::unix::fs::symlink(&real_clean, &symlink_cache).expect("symlink");
+
+        assert!(
+            matches!(read_cached_link(&symlink_cache), CachedLink::Unreadable),
+            "a symlinked cache file must be treated as Unreadable"
+        );
+        let state = AppState::new().expect("state");
+        assert!(
+            state.guard_local_edits(ID_A, &symlink_cache).is_err(),
+            "guard_local_edits must refuse a symlinked cache file"
         );
     }
 }

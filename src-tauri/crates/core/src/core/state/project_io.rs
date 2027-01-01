@@ -99,9 +99,14 @@ pub(super) fn normalize_existing_parent_dir(parent: &Path) -> std::io::Result<Pa
                         format!("{} is not a private directory", cur.display()),
                     ));
                 }
-                if cache_root.as_deref() == Some(cur.as_path())
-                    || canon_cache_root.as_deref() == Some(cur.as_path())
-                {
+                let Some(canon_root) = canon_cache_root.as_deref() else {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("{} escapes the cache root", parent.display()),
+                    ));
+                };
+                let cur_canon = cur.canonicalize()?;
+                if cur_canon == canon_root || !cur_canon.starts_with(canon_root) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
                         format!("{} escapes the cache root", parent.display()),
@@ -150,6 +155,7 @@ pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
             for component in rel.components() {
                 match component {
                     std::path::Component::Normal(seg) => segments.push(seg),
+                    std::path::Component::CurDir => {}
                     _ => {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidInput,
@@ -169,58 +175,10 @@ pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
             return Ok(());
         }
     }
-    // Reject paths that enter a trusted private root through an untrusted
-    // symlinked ancestor (for example `<symlink_to_cache>/sub/nested`).
-    for root in trusted_roots.iter().flatten() {
-        if let (Some(resolved_path), Some(resolved_root)) = (
-            resolve_cache_path(path, true),
-            resolve_cache_path(root, true),
-        ) {
-            if resolved_path.starts_with(&resolved_root) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!(
-                        "{} reaches a private root through an untrusted symlink",
-                        path.display()
-                    ),
-                ));
-            }
-        }
-    }
-    let mut missing = Vec::new();
-    let mut anc = path.to_path_buf();
-    loop {
-        match std::fs::symlink_metadata(&anc) {
-            Ok(meta) => {
-                if !meta.is_dir() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!("{} is not a private directory", anc.display()),
-                    ));
-                }
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let Some(name) = anc.file_name().map(std::ffi::OsStr::to_os_string) else {
-                    return Err(e);
-                };
-                missing.push(name);
-                if !anc.pop() || anc.as_os_str().is_empty() {
-                    return Err(e);
-                }
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    if missing.is_empty() {
-        return ensure_single_private_dir(path);
-    }
-    let mut cur = anc;
-    for seg in missing.into_iter().rev() {
-        cur.push(seg);
-        ensure_single_private_dir(&cur)?;
-    }
-    Ok(())
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("{} is outside trusted private directories", path.display()),
+    ))
 }
 
 /// Resolve `path` component-by-component: canonicalize existing ancestors,
@@ -1172,6 +1130,7 @@ impl AppState {
         self.bump_speleodb_session();
         self.bump_revision();
         self.set_history_discarded(false);
+        self.clear_unrecognised_shot_kinds();
         {
             let mut undo_stack = self
                 .undo_stack

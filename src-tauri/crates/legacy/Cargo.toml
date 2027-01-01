@@ -31,6 +31,9 @@ flate2 = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # Turns `writer` on for this crate's own tests (a self dev-dependency only
 # adds the feature; production builds never see it).

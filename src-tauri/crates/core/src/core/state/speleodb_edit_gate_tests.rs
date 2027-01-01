@@ -224,6 +224,7 @@ fn a_reload_carries_an_edit_session_only_while_its_claim_is_bound() {
     ];
     for (label, end_the_claim, carried) in cases {
         let temp = tempfile::TempDir::new().expect("temp");
+        let _cache = super::speleodb_local_state::TestCacheRoot::set(temp.path());
         let (state, _path) = open_editing(temp.path(), UNREACHABLE);
         if let Some(end_the_claim) = end_the_claim {
             end_the_claim(&state);
@@ -257,6 +258,7 @@ fn a_view_reload_never_keeps_the_gate_open() {
     // A revision View reloads with `editing: false`: whatever session was open
     // before, the view is read-only - and the claim stays as the lock's pointer.
     let temp = tempfile::TempDir::new().expect("temp");
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(temp.path());
     let (state, _path) = open_editing(temp.path(), UNREACHABLE);
     let (source, dest, expected) = reload_of(&state, temp.path(), "Revision");
     state

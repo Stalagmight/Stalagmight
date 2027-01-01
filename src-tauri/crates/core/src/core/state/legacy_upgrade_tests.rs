@@ -1991,6 +1991,44 @@ fn create_private_dir_rejects_untrusted_symlink_to_cache_subpaths_and_parent_tra
             & 0o777,
         0o755
     );
+
+    // An untrusted symlink pointing to an arbitrary outside victim directory
+    // (`<sym_to_victim>/existing`) must be rejected without tightening permissions.
+    let victim = root_temp.path().join("victim");
+    let victim_existing = victim.join("existing");
+    std::fs::create_dir_all(&victim_existing).unwrap();
+    std::fs::set_permissions(&victim_existing, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sym_to_victim = root_temp.path().join("sym-to-victim");
+    std::os::unix::fs::symlink(&victim, &sym_to_victim).unwrap();
+    assert!(super::project_io::create_private_dir(&sym_to_victim.join("existing")).is_err());
+    assert!(super::project_io::create_private_parent_dir(&sym_to_victim.join("existing")).is_err());
+    assert_eq!(
+        std::fs::symlink_metadata(&victim_existing)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+
+    // Escaping cache_root through a symlinked parent of cache_root
+    // (`<sym_to_cache_parent>/cache/proj/../../outside`) must be rejected by
+    // normalize_existing_parent_dir and create_private_parent_dir.
+    let proj_dir = cache_root.join("proj");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    let sym_to_cache_parent = root_temp.path().join("sym-to-cache-parent");
+    std::os::unix::fs::symlink(root_temp.path(), &sym_to_cache_parent).unwrap();
+    let escaped = sym_to_cache_parent.join("cache/proj/../../outside");
+    assert!(super::project_io::normalize_existing_parent_dir(&escaped).is_err());
+    assert!(super::project_io::create_private_parent_dir(&escaped).is_err());
+    assert_eq!(
+        std::fs::symlink_metadata(&outside)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
 }
 
 #[test]

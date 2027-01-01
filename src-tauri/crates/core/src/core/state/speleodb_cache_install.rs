@@ -519,6 +519,7 @@ impl AppState {
         // legacy WAL. Keep the migration outside the project lock and never
         // follow a symlink planted at the destination or its plan file.
         let plans_path = super::dive_plan::plan_path_beside(dest);
+        let dest_existed = std::fs::symlink_metadata(dest).is_ok();
         let on_disk = if std::fs::symlink_metadata(&plans_path).is_ok_and(|m| m.is_file())
             && std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_file())
         {
@@ -610,19 +611,27 @@ impl AppState {
         let outgoing = if replaces_open {
             project
                 .as_ref()
-                .map(|p| super::speleodb_reload::OutgoingCache {
-                    project: p,
-                    link: self.with_file(|file| file.speleo_link()),
-                    parity: self.with_file(|file| file.legacy_parity.clone()),
+                .map_or(super::speleodb_reload::OutgoingCacheState::Unknown, |p| {
+                    super::speleodb_reload::OutgoingCacheState::Known(
+                        super::speleodb_reload::OutgoingCache {
+                            project: p,
+                            link: self.with_file(|file| file.speleo_link()),
+                            parity: self.with_file(|file| file.legacy_parity.clone()),
+                        },
+                    )
                 })
-        } else {
-            on_disk
-                .as_ref()
-                .map(|opened| super::speleodb_reload::OutgoingCache {
+        } else if let Some(opened) = on_disk.as_ref() {
+            super::speleodb_reload::OutgoingCacheState::Known(
+                super::speleodb_reload::OutgoingCache {
                     project: &opened.project,
                     link: opened.file.speleo_link(),
                     parity: opened.file.legacy_parity.clone(),
-                })
+                },
+            )
+        } else if dest_existed {
+            super::speleodb_reload::OutgoingCacheState::Unknown
+        } else {
+            super::speleodb_reload::OutgoingCacheState::Absent
         };
         let installed = self.install_prepared(
             &mut prepared,
@@ -739,6 +748,7 @@ mod tests {
         }
         write_file(&source, &incoming, &extras_for(Some(&link)));
         write_file(&dest, &outgoing, &extras_for(Some(&link)));
+        let _cache = super::super::speleodb_local_state::TestCacheRoot::set(dir.path());
         let before = std::fs::read(&dest).expect("old bytes");
         // A directory where the install writes its temp: the write fails before the
         // rename, as a full disk or a permission denial would.
@@ -849,6 +859,8 @@ mod tests {
             "the project's own policy, not this machine's default"
         );
         let dest = dir.path().join("cache").join("project.stalx");
+        let _cache =
+            super::super::speleodb_local_state::TestCacheRoot::set(&dir.path().join("cache"));
         let bytes = prepared.cache_bytes().expect("bytes");
         super::super::speleodb_reload::install_cache_bytes(
             &dest,
@@ -946,13 +958,33 @@ mod tests {
         let loaded = state
             .do_load_project_full(dest.clone())
             .expect("load installed cache");
-        let found = state.take_unrecognised_shot_kinds(loaded.loading_id);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].raw_value, "7");
-        assert_eq!(found[0].line_name.as_deref(), Some("Main"));
+        assert!(
+            !state.edit_enabled(),
+            "cache open without lock starts read-only"
+        );
+        // While read-only, taking must not surface or drain the pending list.
         assert!(state
             .take_unrecognised_shot_kinds(loaded.loading_id)
             .is_empty());
+        assert!(state.take_unrecognised_shot_kinds(0).is_empty());
+
+        // Enabling editing (acquiring the lock) surfaces the deferred list and
+        // allows Apply (`SetShotKind`) to succeed.
+        state.set_edit_enabled(true);
+        let found = state.take_unrecognised_shot_kinds(0);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].raw_value, "7");
+        assert_eq!(found[0].line_name.as_deref(), Some("Main"));
+        let applied = state.execute(crate::core::Command::SetShotKind {
+            line_id: found[0].line_id,
+            shot_id: found[0].shot_id,
+            kind: crate::models::ShotKind::Jump,
+        });
+        assert!(applied.success, "{:?}", applied.error);
+        assert!(state
+            .take_unrecognised_shot_kinds(loaded.loading_id)
+            .is_empty());
+        assert!(state.take_unrecognised_shot_kinds(0).is_empty());
 
         // 2. Fingerprint guard: rewriting dest before open suppresses stale pending warning.
         assert!(state.close_project().success);
@@ -981,14 +1013,16 @@ mod tests {
         let loaded_different = state
             .do_load_project_full(dest.clone())
             .expect("load replaced cache");
+        state.set_edit_enabled(true);
         assert!(
             state
                 .take_unrecognised_shot_kinds(loaded_different.loading_id)
                 .is_empty(),
             "fingerprint mismatch must not surface a previous download's shot-kind warning"
         );
+        assert!(state.take_unrecognised_shot_kinds(0).is_empty());
 
-        // 3. In-place reload (`open_project_download`) surfaces the warning under sentinel id 0.
+        // 3. In-place read-only reload defers the warning until editing is enabled.
         let consent = {
             let _proj = state.project.lock().expect("project lock");
             state.open_project_token_locked()
@@ -1007,9 +1041,18 @@ mod tests {
         state
             .open_project_download(prepared_reload, dest, consent, false, expected)
             .expect("in-place reload");
+        assert!(!state.edit_enabled());
+        assert!(state.take_unrecognised_shot_kinds(0).is_empty());
+        state.set_edit_enabled(true);
         let reload_found = state.take_unrecognised_shot_kinds(0);
         assert_eq!(reload_found.len(), 1, "{reload_found:?}");
         assert_eq!(reload_found[0].raw_value, "7");
+        let applied_reload = state.execute(crate::core::Command::SetShotKind {
+            line_id: reload_found[0].line_id,
+            shot_id: reload_found[0].shot_id,
+            kind: crate::models::ShotKind::Normal,
+        });
+        assert!(applied_reload.success, "{:?}", applied_reload.error);
         assert!(state.take_unrecognised_shot_kinds(0).is_empty());
     }
 }

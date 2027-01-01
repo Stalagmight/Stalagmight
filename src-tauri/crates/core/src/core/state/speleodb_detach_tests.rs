@@ -725,3 +725,80 @@ fn discarding_unlinked_project_does_not_adopt_its_dive_plans_for_unrelated_remot
         assert_eq!(stored_owner.project_id, owner_a.project_id);
     });
 }
+
+#[test]
+fn discarding_unlinked_project_does_not_adopt_its_dive_plans_for_legacy_download_sharing_created_at(
+) {
+    crate::test_helpers::with_isolated_config(|| {
+        let bench = Bench::new();
+        // Build closed unlinked v2 project A at the cache path with a UUID-stamped `.plnx`.
+        let mut proj_a = crate::models::survey::Project::new("Local A".to_owned(), None);
+        proj_a.ensure_id();
+        let shared_created_at = proj_a.created_at;
+        let line_a = proj_a
+            .add_line(
+                crate::models::survey::LineMeta {
+                    name: Some("Shotless".to_owned()),
+                    color: "#336699".to_owned(),
+                    ..Default::default()
+                },
+                crate::models::survey::StartAt::New,
+                Vec::new(),
+            )
+            .expect("shotless line");
+        let start_a = proj_a.line(line_a).expect("line").start;
+        proj_a.placements.push(crate::models::survey::Placement {
+            station: start_a,
+            x: 0.0,
+            y: 0.0,
+        });
+        let owner_a = crate::persistence::plnx::PlanOwner::of(&proj_a);
+        std::fs::create_dir_all(bench.dest.parent().expect("dir")).expect("mkdir");
+        let bytes_a = crate::persistence::stalx_v2::encode(
+            &proj_a,
+            &crate::persistence::stalx_v2::Extras::default(),
+            crate::persistence::stalx_v2::Mode::Normal,
+        )
+        .expect("encode A");
+        std::fs::write(&bench.dest, bytes_a).expect("write A");
+
+        let state = signed_in(&bench.endpoint);
+        assert!(state.open_project(bench.dest.clone()).success);
+        let mut snap: DivePlanSnapshot = serde_json::from_str("{}").expect("empty plan");
+        snap.origin = Some(crate::models::StationRef::new(line_a, 0));
+        state
+            .save_dive_plan(None, "Project A plan".to_owned(), snap)
+            .expect("save A plan");
+        assert!(state.close_project().success);
+
+        // Push a LEGACY SQLite revision for unrelated SpeleoDB project B that
+        // shares the exact `created_at` timestamp of unlinked project A.
+        let mut legacy_b = stalagmight_legacy::LegacyProject::new("Remote B".to_owned(), None);
+        legacy_b.created_at = shared_created_at;
+        legacy_b.add_line(stalagmight_legacy::models::LineData {
+            name: Some("Shotless B".to_owned()),
+            ..Default::default()
+        });
+        let legacy_b_bytes =
+            stalagmight_legacy::write_v18(&legacy_b, &stalagmight_legacy::LegacyExtras::default())
+                .expect("write legacy B");
+        bench.repo.lock().expect("repo").push(NEWER, legacy_b_bytes);
+
+        let shown = refused_as_unlinked(bench.open(&state, None));
+        assert!(shown.is_some());
+        bench
+            .replace(&state, shown)
+            .expect("replace A with legacy B");
+
+        assert!(state.open_project(bench.dest.clone()).success);
+        assert!(
+            state.list_dive_plans().expect("list B plans").is_empty(),
+            "legacy download sharing created_at must not adopt discarded unlinked project A's plans"
+        );
+        let stored_owner =
+            crate::persistence::plnx::PlnxStore::probe_owner(&bench.plans_beside(&bench.dest))
+                .expect("probe")
+                .expect("owner");
+        assert_eq!(stored_owner.project_id, owner_a.project_id);
+    });
+}

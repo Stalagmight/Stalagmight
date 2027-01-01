@@ -219,8 +219,7 @@ pub struct AppState {
     /// An unversioned slot would then hand project B the line and shot ids
     /// belonging to project A, and applying that resolution would write kinds
     /// onto whatever shots in B happen to share those ids.
-    pub(super) unrecognised_shot_kinds:
-        Mutex<Option<(u64, Vec<crate::models::UnrecognisedShotKind>)>>,
+    pub(super) unrecognised_shot_kinds: Mutex<Option<PendingUnrecognisedShotKinds>>,
     /// [#473] True when the OPEN project's persisted undo/redo history could not be
     /// read and was replaced by an empty stack.
     ///
@@ -1149,6 +1148,14 @@ impl AppState {
     }
 }
 
+/// Pending unreadable-shot-kind diagnostics for the open project.
+#[derive(Debug)]
+pub(super) struct PendingUnrecognisedShotKinds {
+    pub(super) loading_id: u64,
+    pub(super) deferred: bool,
+    pub(super) shots: Vec<crate::models::UnrecognisedShotKind>,
+}
+
 impl AppState {
     /// Record the shots a load found with an unreadable `kind` (#27), tagged
     /// with that load's `loading_id`. Called once per load.
@@ -1157,6 +1164,7 @@ impl AppState {
         loading_id: u64,
         found: Vec<crate::models::UnrecognisedShotKind>,
     ) {
+        let deferred = !self.edit_enabled();
         let mut guard = match self.unrecognised_shot_kinds.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -1164,10 +1172,17 @@ impl AppState {
         // Never let an OLDER load clobber a newer one's diagnostics. A cancelled
         // load runs on to its next checkpoint, so it can reach this line after
         // the project the user actually opened already stored its own.
-        if guard.as_ref().is_some_and(|(seen, _)| *seen > loading_id) {
+        if guard
+            .as_ref()
+            .is_some_and(|seen| seen.loading_id > loading_id)
+        {
             return;
         }
-        *guard = Some((loading_id, found));
+        *guard = Some(PendingUnrecognisedShotKinds {
+            loading_id,
+            deferred,
+            shots: found,
+        });
     }
 
     /// Record unrecognised shot kinds for an in-place SpeleoDB reload (which
@@ -1176,32 +1191,59 @@ impl AppState {
         &self,
         found: Vec<crate::models::UnrecognisedShotKind>,
     ) {
+        let deferred = !self.edit_enabled();
         let mut guard = match self.unrecognised_shot_kinds.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        *guard = Some((0, found));
+        *guard = Some(PendingUnrecognisedShotKinds {
+            loading_id: 0,
+            deferred,
+            shots: found,
+        });
     }
 
-    /// Take the recorded set IF it belongs to `loading_id`, leaving the slot
-    /// empty. Taking rather than cloning makes the prompt one-shot: the frontend
-    /// asks once per load, and a refresh cannot resurrect a dialog the user has
-    /// already answered. The id check makes a mismatch return nothing rather
-    /// than another project's shot ids.
+    /// Clear any pending unrecognised-shot-kind prompt for the outgoing project
+    /// without lowering the monotonic load id guard.
+    pub(crate) fn clear_unrecognised_shot_kinds(&self) {
+        let mut guard = match self.unrecognised_shot_kinds.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(pending) = guard.as_mut() {
+            pending.shots.clear();
+            pending.deferred = false;
+        }
+    }
+
+    /// Take the recorded set if it belongs to `loading_id` (or was deferred
+    /// until editing became enabled), leaving the slot empty. While editing is
+    /// blocked on a read-only SpeleoDB session, keep the list pending without
+    /// draining it so acquiring the lock can surface it later.
     pub fn take_unrecognised_shot_kinds(
         &self,
         loading_id: u64,
     ) -> Vec<crate::models::UnrecognisedShotKind> {
+        if !self.edit_enabled() {
+            return Vec::new();
+        }
         let mut guard = match self.unrecognised_shot_kinds.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        match guard.as_ref() {
-            Some((seen, _)) if *seen == loading_id => {
-                guard.take().map(|(_, found)| found).unwrap_or_default()
-            }
-            _ => Vec::new(),
+        let matches = guard.as_ref().is_some_and(|pending| {
+            pending.loading_id == loading_id || (loading_id == 0 && pending.deferred)
+        });
+        if !matches {
+            return Vec::new();
         }
+        guard
+            .as_mut()
+            .map(|pending| {
+                pending.deferred = false;
+                std::mem::take(&mut pending.shots)
+            })
+            .unwrap_or_default()
     }
 
     /// [#473] Record whether the just-committed project's history survived its load.

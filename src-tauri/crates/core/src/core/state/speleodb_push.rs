@@ -800,7 +800,17 @@ impl AppState {
                         .undo_stack
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    (stack.persisted(), stack.newest_stamp())
+                    let history = stack.persisted();
+                    let newest = [
+                        stack.newest_stamp(),
+                        stack.inherited_through(),
+                        extras.local.speleodb.inherited_through,
+                        history.newest_undo_time(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .max();
+                    (history, newest)
                 };
                 extras.history = history;
                 let snapshot = push_snapshot(
@@ -1438,24 +1448,36 @@ impl AppState {
         open: Option<&crate::models::survey::Project>,
         undo_cutoff: chrono::DateTime<chrono::Utc>,
     ) {
-        let (dropped, remaining) = {
+        let file_watermark = self.with_file(|file| file.extras.local.speleodb.inherited_through);
+        let (effective_cutoff, dropped, remaining) = {
             let mut stack = self
                 .undo_stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let dropped = stack.drop_entries_up_to(undo_cutoff);
+            let cutoff = [Some(undo_cutoff), file_watermark, stack.inherited_through()]
+                .into_iter()
+                .flatten()
+                .max()
+                .unwrap_or(undo_cutoff);
+            let dropped = stack.drop_entries_up_to(cutoff);
             // Nothing left in the stack is inherited: what was is on the server.
             stack.set_inherited_through(None);
-            (dropped, stack.len())
+            (cutoff, dropped, stack.len())
         };
         self.with_file(|file| {
+            let cutoff = file
+                .extras
+                .local
+                .speleodb
+                .inherited_through
+                .map_or(effective_cutoff, |mark| effective_cutoff.max(mark));
             // While the survey has unsaved changes the local-only save writes the
             // history the file last held, not the stack (open_file.rs): cut that one
             // the same way, so the disk never keeps pushed entries as fresh history.
             let saved = &mut file.saved_history;
             saved
                 .undo
-                .retain(|entry| history_entry_time(entry).is_none_or(|at| at > undo_cutoff));
+                .retain(|entry| history_entry_time(entry).is_none_or(|at| at > cutoff));
             saved.redo.clear();
             // The chain position and the watermark described the history that just
             // went; the next Unwind restarts from the new BASE.

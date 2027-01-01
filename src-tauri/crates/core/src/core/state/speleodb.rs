@@ -2387,6 +2387,9 @@ mod tests {
         dest: &Path,
         policy: LocalEditsPolicy,
     ) -> Result<(), SpeleoDbError> {
+        let _cache = dest
+            .parent()
+            .map(super::super::speleodb_local_state::TestCacheRoot::set);
         let prepared = state.prepare_download(
             source,
             crate::core::state::stalx_fixtures::fixture_link("http://speleo.test/", false),
@@ -2510,6 +2513,7 @@ mod tests {
         // The open path and `dest` are frequently derived differently (cache-path
         // join vs. the FE's opened path), so the comparison canonicalizes.
         let temp = TempDir::new().expect("temp dir");
+        let _cache = super::super::speleodb_local_state::TestCacheRoot::set(temp.path());
         let dest = temp.path().join("cache.stalx");
         seed_linked_stalx(&dest, GUARD_ID, false);
         let round_about = temp.path().join("sub").join("..").join("cache.stalx");
@@ -2518,13 +2522,23 @@ mod tests {
 
         let state = AppState::new().expect("state");
         assert!(state.open_project(dest.clone()).success, "open the cache");
-        install_over(
-            &state,
-            native.path(),
-            &round_about,
-            LocalEditsPolicy::Protect,
-        )
-        .expect("the same file spelled differently is replaced");
+        let prepared = state
+            .prepare_download(
+                native.path(),
+                crate::core::state::stalx_fixtures::fixture_link("http://speleo.test/", false),
+                InheritedUndo::Drop,
+                &crate::persistence::stalx_v2::DecodeOptions::default(),
+            )
+            .expect("prepare");
+        state
+            .replace_cache_for_session(
+                prepared,
+                &round_about,
+                GUARD_ID,
+                LocalEditsPolicy::Protect,
+                state.speleodb_session_generation(),
+            )
+            .expect("the same file spelled differently is replaced");
         assert!(
             !project_is_open(&state),
             "the same file spelled differently must still match"

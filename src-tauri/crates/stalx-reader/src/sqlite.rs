@@ -31,7 +31,7 @@ pub(crate) fn read(
         Instant::now(),
         remaining(expires)?,
     )
-    .map_err(|e| ReadError::invalid(InvalidKind::Corrupt, e.to_string()))?;
+    .map_err(|e| journal_bounds_error(e.to_string(), expires))?;
     let schema_version = inspect(
         copy,
         max_value_bytes,
@@ -181,6 +181,17 @@ fn derived_uuids(legacy: &LegacySurvey, migrated: &Migrated) -> HashSet<(u32, St
         .collect();
     out.retain(|(line, uuid)| held.contains(&(*line, uuid.as_str())));
     out
+}
+
+/// Classify journal/WAL bounds check failures, preserving deadline timeouts
+/// consistently with [`legacy_error`].
+pub(crate) fn journal_bounds_error(detail: String, expires: Instant) -> ReadError {
+    let kind = if remaining(expires).is_err() || detail.contains("took too long") {
+        InvalidKind::Deadline
+    } else {
+        InvalidKind::Corrupt
+    };
+    ReadError::invalid(kind, detail)
 }
 
 /// Classify a refusal of the frozen open. Its typed variants map one to one;
