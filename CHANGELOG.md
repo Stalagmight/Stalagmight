@@ -7,6 +7,8 @@ Update this file every time a new version is tagged.
 
 ## [Unreleased]
 
+## [0.5.7] - 2027-01-01
+
 ### Fixed
 
 - **A project saved by the next version is recognised** - the next version of Stalagmight saves projects in a new format. This version called such a file corrupted and offered to repair it; it now says the file needs a newer version, and Repair, Restore and the salvage export leave it alone. The same goes for a SpeleoDB project a collaborator saved with the next version
