@@ -130,14 +130,13 @@ pub(super) fn base_digest(bytes: &[u8], base: Option<&str>) -> Option<String> {
     }
 }
 
-/// [`stalx_v2::probe_path`] with the stale mark settled: when the header marks
-/// un-uploaded work over a BASE whose survey digest it recorded, the whole file
-/// is read, and if it holds exactly that survey the mark reads as cleared.
-/// Nothing is written (the link readers are read-only). The answer comes from
-/// the one read of the whole file; a failure to read it keeps the header as
-/// first read, mark and all.
+/// [`stalx_v2::probe_path`] with stale unpushed marks settled via `base_survey`.
+///
+/// Caches both settled-stale (`true`) and real-work (`false`) verdicts keyed by
+/// file identity metadata plus header sync fields so repeated probes of an
+/// unchanged file avoid re-reading and re-hashing the whole survey body.
 pub(super) fn probe_settled(path: &Path) -> std::io::Result<Header> {
-    let header = stalx_v2::probe_path(path)?;
+    let mut header = stalx_v2::probe_path(path)?;
     let sync = header
         .local
         .as_ref()
@@ -146,15 +145,20 @@ pub(super) fn probe_settled(path: &Path) -> std::io::Result<Header> {
     let worth_reading = header.format == Format::V2 && header.complete && sync.is_some();
     let Some(key) = sync
         .filter(|_| worth_reading)
-        .map(|sync| UnsettledKey::of(path, sync))
+        .map(|sync| SettleKey::of(path, sync))
     else {
         return Ok(header);
     };
-    if key.as_ref().is_some_and(|key| unsettled_still(path, key)) {
+    if let Some(is_stale) = key.as_ref().and_then(|key| settled_cached(path, key)) {
+        if is_stale {
+            if let Some(local) = header.local.as_mut() {
+                local.speleodb.unpushed_edits = false;
+            }
+        }
         return Ok(header);
     }
-    let bytes = match read_whole(path) {
-        Ok(bytes) => bytes,
+    let (bytes, meta) = match read_whole_with_meta(path) {
+        Ok(read) => read,
         Err(e) => {
             tracing::debug!(
                 path = %path.display(),
@@ -170,87 +174,109 @@ pub(super) fn probe_settled(path: &Path) -> std::io::Result<Header> {
         return Ok(header);
     }
     if let Some(local) = whole.local.as_mut() {
-        if holds_base_survey(&bytes, &local.speleodb) {
-            // Debug, not info: a listing reads every cached copy each time it
-            // is fetched, and this copy answers the same until it is opened.
+        let exact_key = SettleKey::from_metadata(&meta, &local.speleodb);
+        let is_stale = holds_base_survey(&bytes, &local.speleodb);
+        if is_stale {
             tracing::debug!(
                 path = %path.display(),
                 purpose = "tell a stale un-uploaded mark from un-uploaded work",
                 "speleodb: the copy holds exactly its BASE survey; its un-uploaded mark is stale"
             );
             local.speleodb.unpushed_edits = false;
-        } else if let Some(key) = key {
-            remember_unsettled(path, key);
+        }
+        if let Some(exact_key) = exact_key {
+            remember_settled(path, exact_key, is_stale);
         }
     }
     Ok(whole)
 }
 
-/// What [`probe_settled`] last found to be real un-uploaded work at a path: the
-/// file as it was then (its length and modification time) and the sync state
-/// that asked (the digest and the edit time it was vouched for).
+/// File identity and header sync state keying a cached [`probe_settled`] result.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct UnsettledKey {
+struct SettleKey {
     len: u64,
     modified: SystemTime,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
+    base_commit: Option<String>,
     digest: Option<String>,
     last_edit_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-impl UnsettledKey {
+impl SettleKey {
     /// `None` when the file's metadata cannot be read: nothing is remembered.
     fn of(path: &Path, sync: &LocalSync) -> Option<Self> {
         let meta = std::fs::metadata(path).ok()?;
+        Self::from_metadata(&meta, sync)
+    }
+
+    fn from_metadata(meta: &std::fs::Metadata, sync: &LocalSync) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
         Some(Self {
             len: meta.len(),
             modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            dev: meta.dev(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+            #[cfg(unix)]
+            ctime: meta.ctime(),
+            #[cfg(unix)]
+            ctime_nsec: meta.ctime_nsec(),
+            #[cfg(not(unix))]
+            created: meta.created().ok(),
+            base_commit: sync.base_commit.clone(),
             digest: sync.base_survey.clone(),
             last_edit_at: sync.last_edit_at,
         })
     }
 }
 
-/// The copies [`probe_settled`] found to hold real un-uploaded work (F2-digest-5).
-/// Such a copy keeps its mark and its digest for as long as the work stays
-/// un-uploaded, and every link reader of it (each listing fetch behind the Home
-/// view and the sign-out and held-lock prompts, the local-copy state, logout's
-/// forget-recents) read it whole and hashed it again. Only that answer is
-/// remembered, and only while the file is unchanged: a stale entry can only keep
-/// a mark, never clear one.
-static UNSETTLED: Mutex<Option<HashMap<PathBuf, UnsettledKey>>> = Mutex::new(None);
+/// Cached [`probe_settled`] verdicts (`true` = stale mark settled clean,
+/// `false` = real un-uploaded work), keyed by path and [`SettleKey`].
+static SETTLE_CACHE: Mutex<Option<HashMap<PathBuf, (SettleKey, bool)>>> = Mutex::new(None);
 
-/// More copies than anyone keeps; past it the memory starts over.
-const UNSETTLED_KEPT: usize = 256;
+/// Upper bound on cached paths; past it the cache starts over.
+const SETTLE_CACHE_KEPT: usize = 256;
 
-/// Whether `path` is still the file [`probe_settled`] found real work in.
-fn unsettled_still(path: &Path, key: &UnsettledKey) -> bool {
-    UNSETTLED
+fn settled_cached(path: &Path, key: &SettleKey) -> Option<bool> {
+    SETTLE_CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .and_then(|known| known.get(path))
-        .is_some_and(|known| known == key)
+        .and_then(|(known, is_stale)| (known == key).then_some(*is_stale))
 }
 
-fn remember_unsettled(path: &Path, key: UnsettledKey) {
-    let mut known = UNSETTLED
+fn remember_settled(path: &Path, key: SettleKey, is_stale: bool) {
+    let mut known = SETTLE_CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let known = known.get_or_insert_with(HashMap::new);
-    if known.len() >= UNSETTLED_KEPT {
+    if known.len() >= SETTLE_CACHE_KEPT {
         known.clear();
     }
-    known.insert(path.to_path_buf(), key);
+    known.insert(path.to_path_buf(), (key, is_stale));
 }
 
-/// The file at `path`, at most [`MAX_V2_FILE_BYTES`] (the decoder's cap): a
-/// larger one is no version 2 file this build reads, so its mark stands.
-fn read_whole(path: &Path) -> std::io::Result<Vec<u8>> {
+/// Read the file at `path` (capped at [`MAX_V2_FILE_BYTES`]) together with the
+/// open handle's metadata so cache keying matches the exact bytes hashed.
+fn read_whole_with_meta(path: &Path) -> std::io::Result<(Vec<u8>, std::fs::Metadata)> {
     use std::io::Read as _;
     #[cfg(test)]
     WHOLE_READS.with(|reads| reads.set(reads.get() + 1));
     let file = std::fs::File::open(path)?;
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let meta = file.metadata()?;
+    let len = meta.len();
     if len > MAX_V2_FILE_BYTES {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -267,7 +293,7 @@ fn read_whole(path: &Path) -> std::io::Result<Vec<u8>> {
             "larger than a version 2 file this build reads",
         ));
     }
-    Ok(bytes)
+    Ok((bytes, meta))
 }
 
 /// An edit is being recorded at `at` (`mark_remote_dirty`): the digest goes on
@@ -428,14 +454,11 @@ impl AppState {
         }
     }
 
-    /// `speleodb_mutate_link_held` for a confirmed upload: `record` changes the
-    /// link, and when `pushed` (the bytes that went up) is BASE now, its survey
-    /// digest is recorded for that BASE in the same durable save. The caller
-    /// passes `pushed` only when the landing made those bytes the copy's BASE
-    /// (a new revision with its id, or a 304 over BASE).
-    pub(super) fn speleodb_record_landed_link(
+    /// Update the open link and optional BASE survey digest in memory for a
+    /// confirmed upload, leaving disk persistence to the caller so link updates
+    /// and undo cleanup land in a single atomic write.
+    pub(super) fn speleodb_apply_landed_link_in_memory(
         &self,
-        project: Option<&crate::models::survey::Project>,
         pushed: Option<&[u8]>,
         record: impl FnOnce(&mut crate::models::SpeleoLink),
     ) -> Result<(), SpeleoDbError> {
@@ -456,8 +479,7 @@ impl AppState {
         if changed.is_none() {
             return Err(SpeleoDbError::NoRemoteProject);
         }
-        self.persist_local_state_at(project.and_then(|p| p.file_path.clone()))
-            .map_err(|e| SpeleoDbError::Io(e.to_string()))
+        Ok(())
     }
 }
 

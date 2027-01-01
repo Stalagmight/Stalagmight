@@ -10,17 +10,20 @@ use std::sync::Arc;
 
 use serde_json::value::RawValue;
 
+use crate::models::survey::Project;
+
 use super::atomic::{write_atomic_slices, Fingerprint, Guard, WriteError};
 use super::digest::{hash_member_slices, NOT_SURVEY};
 use super::encode::{
-    check_file_size, check_rewrite_counts, write_history, write_local, write_speleodb, Display,
-    EncodedLayout,
+    check_file_size, check_history_count, check_rewrite_counts, checked_requires, fit_newest,
+    fit_undo_with_ignores, history_for, write_body_tail, write_history, write_local,
+    write_speleodb, Display, EncodeReport, EncodedLayout, PushFitBounds,
 };
 use super::error::{DecodeError, EncodeError};
 use super::local::{body_members, complete_v2, replace_keys, top_members, write_part, END};
 use super::scan::Member;
 use super::summary::SUMMARY_KEYS;
-use super::types::Extras;
+use super::types::{DecodeOptions, Extras, Mode, PushOptions};
 use super::write::{string, Output};
 use super::{KNOWN_FEATURES, PREFIX, VERSION};
 
@@ -72,6 +75,13 @@ pub enum CachedWriteError {
     Write(WriteError),
 }
 
+/// Canonical body slice before `ignored_warnings`, `imports`, and `top_body`.
+#[derive(Debug, Clone)]
+struct BodyPrefix {
+    slice: SliceRef,
+    records_offset: usize,
+}
+
 /// Pre-indexed view of a version 2 file on disk.
 ///
 /// Cloning is O(1) (shared `Arc<Vec<u8>>` slices). Rewriting `local`, `speleodb`,
@@ -86,6 +96,7 @@ pub struct CachedV2 {
     speleodb_local: SliceRef,
     legacy_display: Option<SliceRef>,
     body: Vec<SliceRef>,
+    body_prefix: Option<BodyPrefix>,
     has_ignores: bool,
     history: Option<SliceRef>,
     digest_members: Vec<(Cow<'static, str>, SliceRef)>,
@@ -104,7 +115,9 @@ impl CachedV2 {
                 && layout.project_value.end <= layout.header_end
                 && layout.speleodb_local.start <= layout.speleodb_local.end
                 && layout.speleodb_local.end <= len
-                && layout.body.start <= layout.body.end
+                && layout.body.start <= layout.body_records_start
+                && layout.body_records_start <= layout.body_tail_start
+                && layout.body_tail_start <= layout.body.end
                 && layout.body.end <= len
                 && layout
                     .history
@@ -121,8 +134,15 @@ impl CachedV2 {
         let body = if layout.body.is_empty() {
             Vec::new()
         } else {
-            vec![SliceRef::new(Arc::clone(&bytes), layout.body)]
+            vec![SliceRef::new(Arc::clone(&bytes), layout.body.clone())]
         };
+        let body_prefix = Some(BodyPrefix {
+            slice: SliceRef::new(
+                Arc::clone(&bytes),
+                layout.body.start..layout.body_tail_start,
+            ),
+            records_offset: layout.body_records_start - layout.body.start,
+        });
         let legacy_display = layout
             .legacy_display
             .map(|r| SliceRef::new(Arc::clone(&bytes), r));
@@ -140,6 +160,7 @@ impl CachedV2 {
             legacy_display,
             speleodb_local,
             body,
+            body_prefix,
             has_ignores: layout.has_ignores,
             history,
             digest_members,
@@ -212,6 +233,7 @@ impl CachedV2 {
             legacy_display,
             speleodb_local,
             body,
+            body_prefix: None,
             has_ignores: find(&top, "ignored_warnings").is_some(),
             history,
             digest_members,
@@ -420,6 +442,7 @@ impl CachedV2 {
             legacy_display,
             speleodb_local,
             body: self.body.clone(),
+            body_prefix: self.body_prefix.clone(),
             has_ignores: self.has_ignores,
             history,
             digest_members,
@@ -444,6 +467,10 @@ impl CachedV2 {
             || shares(&self.speleodb_local)
             || self.legacy_display.as_ref().is_some_and(shares)
             || self.body.iter().any(shares)
+            || self
+                .body_prefix
+                .as_ref()
+                .is_some_and(|bp| shares(&bp.slice))
             || self.history.as_ref().is_some_and(shares)
             || self.digest_members.iter().any(|(_, s)| shares(s));
         if !pinned {
@@ -489,6 +516,11 @@ impl CachedV2 {
             .iter()
             .map(|s| shares(s).then(|| copy_or_remap(s, &mut compact, &mut remaps)))
             .collect();
+        let new_body_prefix = self
+            .body_prefix
+            .as_ref()
+            .filter(|bp| shares(&bp.slice))
+            .map(|bp| copy_or_remap(&bp.slice, &mut compact, &mut remaps));
         let new_display = self
             .legacy_display
             .as_ref()
@@ -516,6 +548,9 @@ impl CachedV2 {
             if let Some(r) = maybe_r {
                 *slot = SliceRef::new(Arc::clone(&compact), r);
             }
+        }
+        if let (Some(bp), Some(r)) = (self.body_prefix.as_mut(), new_body_prefix) {
+            bp.slice = SliceRef::new(Arc::clone(&compact), r);
         }
         if let Some(r) = new_display {
             self.legacy_display = Some(SliceRef::new(Arc::clone(&compact), r));
@@ -577,12 +612,82 @@ impl CachedV2 {
             speleodb_local: self.speleodb_local.clone(),
             legacy_display: self.legacy_display.clone(),
             body: self.body.clone(),
+            body_prefix: self.body_prefix.clone(),
             has_ignores: self.has_ignores,
             history: self.history.clone(),
             digest_members,
         };
         check_file_size(next.byte_len(), byte_cap)?;
         Ok(next)
+    }
+
+    /// Encode a push snapshot reusing the validated canonical header and survey
+    /// body slices, skipping a second validation and body serialization pass.
+    ///
+    /// Produces byte-identical output, reports, and size errors to
+    /// `encode_with_report(project, extras, Mode::ForPush(options))` when
+    /// `self` was produced from the same `project` and non-local metadata.
+    pub fn encode_for_push(
+        &self,
+        project: &Project,
+        extras: &Extras,
+        options: PushOptions,
+    ) -> Result<(Vec<u8>, EncodeReport), EncodeError> {
+        if let Some(reason) = &extras.read_only {
+            return Err(EncodeError::ReadOnly(reason.clone()));
+        }
+        if let Some(name) = extras
+            .requires
+            .iter()
+            .find(|name| !KNOWN_FEATURES.contains(&name.as_str()))
+        {
+            return Err(EncodeError::UnknownFeature { name: name.clone() });
+        }
+        let Some(body_prefix) = &self.body_prefix else {
+            return super::encode::encode_with_report(project, extras, Mode::ForPush(options));
+        };
+        let decode_opts = DecodeOptions::default();
+        checked_requires(extras, extras.speleodb.as_ref(), &decode_opts)?;
+        let cap = options.byte_cap.min(super::MAX_V2_FILE_BYTES as usize);
+        let (header, _, _) =
+            self.header_with_speleodb(extras.speleodb.as_ref().map(|l| l.project_id.as_str()))?;
+        match encode_push_from_slices(
+            header.as_slice(),
+            body_prefix,
+            project,
+            extras,
+            options,
+            cap,
+            &decode_opts,
+        ) {
+            Err(EncodeError::TooLarge { .. }) => {
+                // Report the bare upload size without history, reusing the
+                // cached header and survey records instead of re-encoding them.
+                let mut out = Output::counting(usize::MAX);
+                out.extend_from_slice(header.as_slice())?;
+                if let Some(link) = &extras.speleodb {
+                    write_speleodb(&mut out, link, &extras.preserved.speleodb)?;
+                }
+                let body_start = out.len();
+                out.extend_from_slice(body_prefix.slice.as_slice())?;
+                let records_start = body_start + body_prefix.records_offset;
+                write_body_tail(
+                    &mut out,
+                    records_start,
+                    project,
+                    extras,
+                    &decode_opts,
+                    &[&[], &[]],
+                    &mut Vec::new(),
+                )?;
+                out.extend_from_slice(END)?;
+                Err(EncodeError::TooLarge {
+                    size: out.len(),
+                    cap,
+                })
+            }
+            result => result,
+        }
     }
 
     /// Write this cached file atomically via [`write_atomic_slices`] in a single
@@ -782,6 +887,105 @@ impl CachedV2 {
         out.extend_from_slice(&header_bytes[cursor..]);
         Ok((SliceRef::from_vec(out), new_summary, new_project))
     }
+}
+
+fn encode_push_from_slices(
+    header: &[u8],
+    body_prefix: &BodyPrefix,
+    project: &Project,
+    extras: &Extras,
+    options: PushOptions,
+    cap: usize,
+    decode_opts: &DecodeOptions,
+) -> Result<(Vec<u8>, EncodeReport), EncodeError> {
+    let mut report = EncodeReport::default();
+    let (undo, redo) = history_for(Mode::ForPush(options), extras, &mut report.history);
+    let hist_est: usize = undo
+        .iter()
+        .fold(0usize, |acc, e| acc.saturating_add(e.as_str().len() + 2))
+        .min(cap);
+    let est = header
+        .len()
+        .saturating_add(256)
+        .saturating_add(body_prefix.slice.range.len())
+        .saturating_add(extras.ignored_warnings.len().saturating_mul(96))
+        .saturating_add(hist_est)
+        .saturating_add(END.len())
+        .min(cap);
+    let mut bytes = Vec::with_capacity(est);
+    let mut out = Output::new(&mut bytes, cap);
+    out.extend_from_slice(header)?;
+    if let Some(link) = &extras.speleodb {
+        write_speleodb(&mut out, link, &extras.preserved.speleodb)?;
+    }
+    let body_start = out.len();
+    out.extend_from_slice(body_prefix.slice.as_slice())?;
+    let records_start = body_start + body_prefix.records_offset;
+    let tail_start = out.len();
+    let mut spans = Vec::new();
+    let kept = if !extras.ignored_warnings.is_empty() && !undo.is_empty() {
+        let kept = fit_undo_with_ignores(
+            project,
+            extras,
+            undo,
+            PushFitBounds {
+                records_start,
+                tail_start,
+                cap,
+                end_len: END.len(),
+            },
+            decode_opts,
+        )?;
+        report.history.size_cut = undo.len() - kept.len();
+        report.ignores_dropped = write_body_tail(
+            &mut out,
+            records_start,
+            project,
+            extras,
+            decode_opts,
+            &[kept, &[]],
+            &mut spans,
+        )?;
+        out.check_additional(END.len())?;
+        kept
+    } else {
+        report.ignores_dropped = write_body_tail(
+            &mut out,
+            records_start,
+            project,
+            extras,
+            decode_opts,
+            &[undo, redo],
+            &mut spans,
+        )?;
+        out.check_additional(END.len())?;
+        let base = out.len() + END.len();
+        let kept = fit_newest(undo, cap - base);
+        report.history.size_cut = undo.len() - kept.len();
+        if report.history.size_cut > 0
+            && (!project.imported_file_hashes.is_sorted()
+                || !project.imported_line_hashes.is_sorted())
+        {
+            out.truncate(tail_start);
+            spans.clear();
+            report.ignores_dropped = write_body_tail(
+                &mut out,
+                records_start,
+                project,
+                extras,
+                decode_opts,
+                &[kept, &[]],
+                &mut spans,
+            )?;
+        }
+        kept
+    };
+    report.history.undo_kept = kept.len();
+    check_history_count(kept, &[], decode_opts)?;
+    write_history(&mut out, kept, &[])?;
+    out.extend_from_slice(END)?;
+    report.size = out.len();
+    Ok((bytes, report))
 }
 
 fn shift_range(range: Range<usize>, delta: isize) -> Range<usize> {
@@ -1305,5 +1509,221 @@ mod tests {
         assert!(!super::super::atomic::temp_path(&path).exists());
         let final_bytes = std::fs::read(&*path).unwrap();
         assert!(final_bytes == *bytes_a || final_bytes == *bytes_b);
+    }
+
+    #[test]
+    fn encode_for_push_matches_full_encode_across_normal_trimmed_and_pruned_cases() {
+        use chrono::TimeZone as _;
+
+        use crate::persistence::stalx_v2::{
+            encode_with_report, IgnoredWarning, LocalSync, RawJson,
+        };
+
+        let raw = |s: &str| RawJson::parse(s).unwrap();
+        let ts = |secs: i64| chrono::Utc.timestamp_opt(secs, 0).single().unwrap();
+        let (mut project, mut extras) = generate(13, SMALL);
+        extras.speleodb = Some(SpeleoDbLink {
+            undo_mode_raw: None,
+            endpoint: "https://example.invalid".to_string(),
+            project_id: "11111111-2222-4333-8444-555555555555".to_string(),
+            project_name: "Demo".to_string(),
+            undo_mode: Some(crate::models::UndoMode::Full),
+        });
+        extras.local.speleodb = LocalSync {
+            base_commit: Some("abc1234".to_string()),
+            unpushed_edits: true,
+            ..LocalSync::default()
+        };
+        // Unsorted import hashes to test import-order preservation when history
+        // references or drops import ops.
+        project.imported_file_hashes = vec!["zzz".to_string(), "aaa".to_string()];
+        let live_shot = project
+            .lines()
+            .iter()
+            .flat_map(|l| &l.shots)
+            .next()
+            .unwrap()
+            .uuid
+            .clone();
+        let e0 = raw(
+            r#"{"t":"2026-01-01T00:00:00Z","k":"delete","c":{"u":"old-dead-shot","ops":{"file_hashes":[1]}}}"#,
+        );
+        let e1 = raw(r#"{"t":"2026-01-01T00:01:00Z","k":"edit","label":"step-1"}"#);
+        let e2 = raw(r#"{"t":"2026-01-01T00:02:00Z","k":"edit","label":"step-2"}"#);
+        let r0 = raw(r#"{"t":"2026-01-01T00:03:00Z","k":"redo","c":{"u":"redo-only-shot"}}"#);
+        extras.history.undo = vec![e0, e1, e2];
+        extras.history.redo = vec![r0];
+        extras.ignored_warnings = vec![
+            IgnoredWarning {
+                shot: live_shot,
+                code: "LIVE".to_string(),
+                at: ts(1_750_000_001),
+                comment: None,
+            },
+            IgnoredWarning {
+                shot: "old-dead-shot".to_string(),
+                code: "OLD_1".to_string(),
+                at: ts(1_750_000_002),
+                comment: Some("x".repeat(160)),
+            },
+            IgnoredWarning {
+                shot: "old-dead-shot".to_string(),
+                code: "OLD_2".to_string(),
+                at: ts(1_750_000_003),
+                comment: Some("y".repeat(160)),
+            },
+            IgnoredWarning {
+                shot: "redo-only-shot".to_string(),
+                code: "REDO".to_string(),
+                at: ts(1_750_000_004),
+                comment: None,
+            },
+            IgnoredWarning {
+                shot: "never-existed".to_string(),
+                code: "DEAD".to_string(),
+                at: ts(1_750_000_005),
+                comment: None,
+            },
+        ];
+
+        let validated = ValidatedProject::validate(&project).unwrap();
+        let (normal_bytes, _, layout) =
+            encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap();
+        let cached = CachedV2::from_encoded(Arc::new(normal_bytes), layout);
+        // Also test a CachedV2 that went through `with_local(..., true)` (as
+        // happens when `clear_stale_mark_with_layout` clears a stale mark).
+        let mut cleared_extras = extras.clone();
+        cleared_extras.local.speleodb.unpushed_edits = false;
+        let cached_after_local = cached.with_local(&cleared_extras, true).unwrap();
+
+        let full_all = encode_with_report(
+            &project,
+            &extras,
+            Mode::ForPush(PushOptions {
+                keep_undo: true,
+                ..PushOptions::default()
+            }),
+        )
+        .unwrap();
+        let full_no_undo = encode_with_report(
+            &project,
+            &extras,
+            Mode::ForPush(PushOptions {
+                keep_undo: false,
+                ..PushOptions::default()
+            }),
+        )
+        .unwrap();
+
+        let cases = [
+            // Normal push with full undo history
+            PushOptions {
+                keep_undo: true,
+                watermark: None,
+                byte_cap: usize::MAX,
+            },
+            // Disabled undo mode
+            PushOptions {
+                keep_undo: false,
+                watermark: None,
+                byte_cap: usize::MAX,
+            },
+            // Inherited watermark drops oldest entry and prunes its ignores
+            PushOptions {
+                keep_undo: true,
+                watermark: Some(
+                    chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:30Z")
+                        .unwrap()
+                        .with_timezone(&chrono::Utc),
+                ),
+                byte_cap: usize::MAX,
+            },
+            // Tight cap trims oldest undo entry and frees its dead ignores
+            PushOptions {
+                keep_undo: true,
+                watermark: None,
+                byte_cap: full_all.0.len() - 50,
+            },
+            // Cap right above bare size drops all undo entries
+            PushOptions {
+                keep_undo: true,
+                watermark: None,
+                byte_cap: full_no_undo.0.len() + 10,
+            },
+            // TooLarge: cap below bare size must report exact bare size
+            PushOptions {
+                keep_undo: true,
+                watermark: None,
+                byte_cap: full_no_undo.0.len() - 1,
+            },
+        ];
+
+        for opts in cases {
+            let expected = encode_with_report(&project, &extras, Mode::ForPush(opts));
+            for candidate in [&cached, &cached_after_local] {
+                let actual = candidate.encode_for_push(&project, &extras, opts);
+                match (&expected, &actual) {
+                    (Ok((exp_b, exp_r)), Ok((act_b, act_r))) => {
+                        assert_eq!(act_b, exp_b, "bytes mismatch for {opts:?}");
+                        assert_eq!(act_r, exp_r, "report mismatch for {opts:?}");
+                    }
+                    (
+                        Err(EncodeError::TooLarge { size: es, cap: ec }),
+                        Err(EncodeError::TooLarge { size: as_, cap: ac }),
+                    ) => {
+                        assert_eq!((as_, ac), (es, ec), "TooLarge mismatch for {opts:?}");
+                    }
+                    _ => {
+                        assert_eq!(
+                            actual.is_ok(),
+                            expected.is_ok(),
+                            "result mismatch for {opts:?}: expected {expected:?}, got {actual:?}"
+                        );
+                        assert!(
+                            actual.is_ok(),
+                            "unexpected error variant for {opts:?}: expected {expected:?}, got {actual:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Ambiguous inheritance: unwound_from set with no watermark must omit
+        // history identically.
+        let mut ambiguous = extras;
+        ambiguous.local.speleodb.unwound_from = Some("earlier-sha".to_string());
+        let opts = PushOptions {
+            keep_undo: true,
+            watermark: None,
+            byte_cap: usize::MAX,
+        };
+        let (exp_b, exp_r) = encode_with_report(&project, &ambiguous, Mode::ForPush(opts)).unwrap();
+        let (act_b, act_r) = cached.encode_for_push(&project, &ambiguous, opts).unwrap();
+        assert!(exp_r.history.ambiguous_inheritance);
+        assert_eq!(act_b, exp_b);
+        assert_eq!(act_r, exp_r);
+
+        // Empty survey with preserved `top_body` (exercises EMPTY_STATIONS separator).
+        let empty = Project::new_at(
+            "Empty",
+            None,
+            chrono::DateTime::from_timestamp(1_763_640_000, 0).unwrap(),
+        );
+        let mut empty_extras = Extras::default();
+        empty_extras
+            .preserved
+            .top_body
+            .push(("x_ext".to_string(), raw("123")));
+        let validated_empty = ValidatedProject::validate(&empty).unwrap();
+        let (empty_bytes, _, empty_layout) =
+            encode_validated_with_layout(validated_empty, &empty_extras, Mode::Normal).unwrap();
+        let empty_cached = CachedV2::from_encoded(Arc::new(empty_bytes), empty_layout);
+        let (exp_b, exp_r) =
+            encode_with_report(&empty, &empty_extras, Mode::ForPush(opts)).unwrap();
+        let (act_b, act_r) = empty_cached
+            .encode_for_push(&empty, &empty_extras, opts)
+            .unwrap();
+        assert_eq!(act_b, exp_b);
+        assert_eq!(act_r, exp_r);
     }
 }

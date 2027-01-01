@@ -14,17 +14,17 @@ use super::super::write::{quoted as string, Obj, Output};
 use super::super::DecodeOptions;
 use super::{write_ignore_row, write_imports, write_preserved, HistoryCut};
 
-pub(super) struct PushFitBounds {
-    pub(super) records_start: usize,
-    pub(super) tail_start: usize,
-    pub(super) cap: usize,
-    pub(super) end_len: usize,
+pub(in super::super) struct PushFitBounds {
+    pub(in super::super) records_start: usize,
+    pub(in super::super) tail_start: usize,
+    pub(in super::super) cap: usize,
+    pub(in super::super) end_len: usize,
 }
 
 /// Choose the longest newest undo suffix that fits `cap` once dead
 /// `ignored_warnings` (reachable only via dropped older undo entries) are
 /// pruned alongside the trimmed history.
-pub(super) fn fit_undo_with_ignores<'a>(
+pub(in super::super) fn fit_undo_with_ignores<'a>(
     project: &Project,
     extras: &Extras,
     undo: &'a [RawJson],
@@ -120,7 +120,7 @@ pub(super) fn fit_undo_with_ignores<'a>(
 }
 
 /// The undo and redo entries `mode` writes (before a push's byte cut).
-pub(super) fn history_for<'a>(
+pub(in super::super) fn history_for<'a>(
     mode: Mode,
     extras: &'a Extras,
     cut: &mut HistoryCut,
@@ -252,10 +252,7 @@ fn extract_top_level_time(text: &str) -> Option<String> {
 /// How many of the oldest undo entries are inherited: at or before
 /// `watermark`, or untimed before the first timed one. Refuses an untimed
 /// entry after a timed one and times out of order (today's SQLite rule).
-pub(in super::super) fn inherited_prefix(
-    undo: &[RawJson],
-    watermark: DateTime<Utc>,
-) -> Result<usize, String> {
+fn inherited_prefix(undo: &[RawJson], watermark: DateTime<Utc>) -> Result<usize, String> {
     let mut previous: Option<DateTime<Utc>> = None;
     let mut inherited = 0;
     for (index, entry) in undo.iter().enumerate() {
@@ -290,7 +287,7 @@ pub(in super::super) fn inherited_prefix(
 }
 
 /// The newest entries whose `history` member fits `room` bytes.
-pub(super) fn fit_newest(undo: &[RawJson], room: usize) -> &[RawJson] {
+pub(in super::super) fn fit_newest(undo: &[RawJson], room: usize) -> &[RawJson] {
     const FIXED: usize = "\"history\":{\"undo\":[\n".len() + "\n]},\n".len();
     let mut used = FIXED;
     let mut start = undo.len();

@@ -570,3 +570,186 @@ fn review_suite() {
         }
     }
 }
+
+/// Benchmarks for v2 storage and push optimizations:
+/// - `CachedV2` zero-copy local rewrite vs `rewrite_local`
+/// - `survey_digest_with_layout` and `CachedV2::survey_digest` vs full `survey_digest`
+/// - `CachedV2::encode_for_push` vs full `encode_with_report(Mode::ForPush)`
+/// - Imperial ft->m 6-decimal rounding vs unrounded IEEE 754 file size
+#[test]
+#[ignore = "bench: run on demand in release"]
+fn pr4_optimizations() {
+    use std::sync::Arc;
+
+    use super::test_helpers::Rng;
+    use super::{
+        encode_validated_with_layout, encode_with_report, rewrite_local, survey_digest_with_layout,
+        CachedV2, History, LocalSync, PushOptions, RawJson, SpeleoDbLink, ValidatedProject,
+    };
+
+    let dir: PathBuf = std::env::var("STALX_BENCH_DIR").map_or_else(
+        |_| std::env::temp_dir().join("stalx-v2-bench-pr4"),
+        PathBuf::from,
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let undo_entries: Vec<RawJson> = (0..50)
+        .map(|i| {
+            RawJson::parse(&format!(
+                r#"{{"t":"2026-12-01T12:{:02}:{:02}.000000000Z","k":"update_shot","label":"Edit shot A{i}-A{}","ops":[{{"shot":"11111111-2222-4333-8444-{i:012x}","before":{{"length":5.5}},"after":{{"length":5.75}}}}]}}"#,
+                i / 60,
+                i % 60,
+                i + 1
+            ))
+            .unwrap()
+        })
+        .collect();
+
+    println!("\n=== CACHED REWRITE, LAYOUT DIGEST, AND CACHED PUSH ENCODE ===");
+    println!("| shots | bytes | rewrite_local ms | cached_local ms | full_digest ms | layout_digest ms | cached_digest ms | full_push ms | cached_push ms | cached_push_write ms |");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
+
+    for (lines, reps) in [(800, 7), (4000, 3)] {
+        let p = survey(lines, 25, 42);
+        let mut extras = Extras::default();
+        extras.speleodb = Some(SpeleoDbLink {
+            undo_mode_raw: None,
+            endpoint: "https://example.invalid".to_string(),
+            project_id: "11111111-2222-4333-8444-555555555555".to_string(),
+            project_name: "Bench".to_string(),
+            undo_mode: Some(crate::models::UndoMode::Full),
+        });
+        extras.local.speleodb = LocalSync {
+            base_commit: Some("3a7bd3e2360a3d29eea436fcfb7e44c735d117c4".to_string()),
+            unpushed_edits: true,
+            ..LocalSync::default()
+        };
+        extras.history = History {
+            undo: undo_entries.clone(),
+            redo: Vec::new(),
+        };
+
+        let validated = ValidatedProject::validate(&p).unwrap();
+        let (bytes, _, layout) =
+            encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap();
+        let arc_bytes = Arc::new(bytes.clone());
+        let cached = CachedV2::from_encoded(Arc::clone(&arc_bytes), layout.clone());
+
+        let mut toggled = extras.clone();
+        toggled.local.speleodb.unpushed_edits = false;
+
+        let rewrite_local_ms = time(reps, || {
+            let _ = std::hint::black_box(rewrite_local(&bytes, &toggled).unwrap());
+        });
+        let cached_local_ms = time(reps, || {
+            let _ = std::hint::black_box(cached.with_local(&toggled, true).unwrap());
+        });
+        let base_sha = "3a7bd3e2360a3d29eea436fcfb7e44c735d117c4";
+        let full_digest_ms = time(reps, || {
+            let _ = std::hint::black_box(survey_digest(&bytes, base_sha).unwrap());
+        });
+        let layout_digest_ms = time(reps, || {
+            let _ =
+                std::hint::black_box(survey_digest_with_layout(&bytes, &layout, base_sha).unwrap());
+        });
+        let cached_digest_ms = time(reps, || {
+            let _ = std::hint::black_box(cached.survey_digest(base_sha).unwrap());
+        });
+
+        let push_opts = PushOptions {
+            keep_undo: true,
+            watermark: None,
+            byte_cap: usize::MAX,
+        };
+        let full_push_ms = time(reps, || {
+            let _ = std::hint::black_box(
+                encode_with_report(&p, &extras, Mode::ForPush(push_opts)).unwrap(),
+            );
+        });
+        let cached_push_ms = time(reps, || {
+            let _ = std::hint::black_box(cached.encode_for_push(&p, &extras, push_opts).unwrap());
+        });
+
+        let path = dir.join(format!("pr4-local-{lines}.stalx"));
+        let _ = std::fs::remove_file(&path);
+        let mut fp = cached.write_atomic(&path, Guard::Overwrite).unwrap();
+        let mut state_cached = cached.clone();
+        let mut flip = false;
+        let cached_local_write_ms = time(reps, || {
+            flip = !flip;
+            toggled.local.speleodb.unpushed_edits = flip;
+            let (next_fp, next_cached) = state_cached
+                .write_local_atomic(&path, &toggled, true, Guard::Expect(&fp))
+                .unwrap();
+            fp = next_fp;
+            state_cached = next_cached;
+        });
+
+        println!(
+            "| {} | {} | {rewrite_local_ms:.2} | {cached_local_ms:.2} | {full_digest_ms:.2} | {layout_digest_ms:.2} | {cached_digest_ms:.2} | {full_push_ms:.2} | {cached_push_ms:.2} | {cached_local_write_ms:.2} |",
+            lines * 25,
+            bytes.len()
+        );
+    }
+
+    println!("\n=== IMPERIAL TML 6-DECIMAL ROUNDING IMPACT (20,000 shots) ===");
+    println!("| variant | raw bytes | B/shot | vs unrounded | gzip-6 bytes |");
+    println!("|---|---|---|---|---|");
+    let mut unrounded = survey(800, 25, 77);
+    let mut rng = Rng(77);
+    for line in unrounded.lines_mut() {
+        let mut depth_ft = 40.0;
+        for shot in &mut line.shots {
+            let len_ft = (rng.range(5.0, 45.0) * 10.0).round() / 10.0;
+            let next_depth_ft = ((depth_ft + rng.range(-5.0, 5.0)).max(2.0) * 10.0).round() / 10.0;
+            shot.length = len_ft * 0.3048;
+            shot.depth_in = depth_ft * 0.3048;
+            shot.depth_out = next_depth_ft * 0.3048;
+            depth_ft = next_depth_ft;
+            shot.left = shot
+                .left
+                .map(|_| ((rng.range(1.0, 20.0) * 10.0).round() / 10.0) * 0.3048);
+            shot.right = shot
+                .right
+                .map(|_| ((rng.range(1.0, 20.0) * 10.0).round() / 10.0) * 0.3048);
+            shot.up = shot
+                .up
+                .map(|_| ((rng.range(1.0, 15.0) * 10.0).round() / 10.0) * 0.3048);
+            shot.down = shot
+                .down
+                .map(|_| ((rng.range(1.0, 15.0) * 10.0).round() / 10.0) * 0.3048);
+        }
+    }
+    let round6 = |v: f64| {
+        let scaled = v * 1e6;
+        if scaled.is_finite() {
+            scaled.round() / 1e6
+        } else {
+            v
+        }
+    };
+    let mut rounded = unrounded.clone();
+    for line in rounded.lines_mut() {
+        for shot in &mut line.shots {
+            shot.length = round6(shot.length);
+            shot.depth_in = round6(shot.depth_in);
+            shot.depth_out = round6(shot.depth_out);
+            shot.left = shot.left.map(round6);
+            shot.right = shot.right.map(round6);
+            shot.up = shot.up.map(round6);
+            shot.down = shot.down.map(round6);
+        }
+    }
+    let raw_bytes = encode(&unrounded, &Extras::default(), Mode::Normal).unwrap();
+    let rnd_bytes = encode(&rounded, &Extras::default(), Mode::Normal).unwrap();
+    let base_len = raw_bytes.len();
+    for (label, b) in [
+        ("imperial-unrounded (ft * 0.3048)", raw_bytes.as_slice()),
+        ("imperial-rounded (1e-6 m)", rnd_bytes.as_slice()),
+    ] {
+        let gz = gzip_len(b);
+        let bps = b.len() as f64 / 20_000.0;
+        let pct = (b.len() as f64 - base_len as f64) * 100.0 / base_len as f64;
+        println!("| {label} | {} | {bps:.1} | {pct:+.1}% | {gz} |", b.len());
+    }
+}

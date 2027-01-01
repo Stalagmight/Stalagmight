@@ -79,24 +79,143 @@ pub(crate) struct Opened {
     pub(crate) replacing: Option<u64>,
 }
 
+/// Fast filesystem stat identity captured alongside a streaming SHA-256 check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiskStat {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+    #[cfg(not(unix))]
+    created: Option<std::time::SystemTime>,
+}
+
+impl DiskStat {
+    fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            dev: meta.dev(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+            #[cfg(unix)]
+            ctime: meta.ctime(),
+            #[cfg(unix)]
+            ctime_nsec: meta.ctime_nsec(),
+            #[cfg(not(unix))]
+            created: meta.created().ok(),
+        })
+    }
+
+    fn of_path(path: &Path) -> Option<Self> {
+        Self::from_metadata(&std::fs::metadata(path).ok()?)
+    }
+}
+
+/// Optional stat snapshot of SQLite sidecar files (`-journal`, `-wal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SidecarStat {
+    Absent,
+    Present(DiskStat),
+}
+
+impl SidecarStat {
+    fn of_path(path: &Path) -> Option<Self> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => Some(Self::Present(DiskStat::from_metadata(&meta)?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Self::Absent),
+            Err(_) => None,
+        }
+    }
+}
+
+fn legacy_sidecar_stats(path: &Path) -> Option<[SidecarStat; 2]> {
+    let mut journal = path.as_os_str().to_os_string();
+    journal.push("-journal");
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    Some([
+        SidecarStat::of_path(Path::new(&journal))?,
+        SidecarStat::of_path(Path::new(&wal))?,
+    ])
+}
+
+/// Result of running the full-file SHA-256 verification outside `project.lock()`.
+enum DiskCheck {
+    NoFile,
+    Changed,
+    Matches {
+        main: DiskStat,
+        sidecars: Option<[SidecarStat; 2]>,
+    },
+}
+
+impl DiskCheck {
+    /// Fast stat-only re-check under `project.lock()` (no file I/O or hashing).
+    fn still_matches_locked(&self, path: Option<&Path>) -> bool {
+        match self {
+            Self::NoFile => true,
+            Self::Changed => false,
+            Self::Matches { main, sidecars } => {
+                let Some(path) = path else {
+                    return false;
+                };
+                if DiskStat::of_path(path).as_ref() != Some(main) {
+                    return false;
+                }
+                if let Some(expected_sidecars) = sidecars {
+                    if legacy_sidecar_stats(path).as_ref() != Some(expected_sidecars) {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+    }
+}
+
 impl Opened {
-    /// Whether the file at the project's path still holds the bytes this was
-    /// read from. Exact only under the `project` guard (every write of ours
-    /// to the open file holds it); a file that grew, shrank, changed or went
-    /// away does not.
-    pub(super) fn still_on_disk(&self) -> bool {
+    /// Verify the file on disk against `self.file.fingerprint` (and SQLite
+    /// sidecars for legacy files) without holding `project.lock()`.
+    fn check_still_on_disk_unlocked(&self) -> DiskCheck {
         let (Some(path), Some(expected)) = (
             self.project.file_path.as_deref(),
             self.file.fingerprint.as_ref(),
         ) else {
-            return true;
+            return DiskCheck::NoFile;
         };
-        // Stream SHA-256 directly without allocating a full-file buffer under
-        // the `project` mutex (H13 / OPT-02).
-        Fingerprint::matches_path(path, expected).unwrap_or(false)
-            && (self.file.origin != super::open_file::FileOrigin::Legacy
-                || crate::persistence::legacy_copy::SidecarSnapshot::read(path, expected.len)
-                    .is_ok_and(|current| current == self.file.legacy_sidecars))
+        let Ok(Some(meta)) = Fingerprint::matches_path_with_metadata(path, expected) else {
+            return DiskCheck::Changed;
+        };
+        let Some(main) = DiskStat::from_metadata(&meta) else {
+            return DiskCheck::Changed;
+        };
+        let sidecars = if self.file.origin == super::open_file::FileOrigin::Legacy {
+            let before = legacy_sidecar_stats(path);
+            let matched =
+                crate::persistence::legacy_copy::SidecarSnapshot::read(path, expected.len)
+                    .is_ok_and(|current| current == self.file.legacy_sidecars);
+            if !matched {
+                return DiskCheck::Changed;
+            }
+            let after = legacy_sidecar_stats(path);
+            match (before, after) {
+                (Some(b), Some(a)) if b == a => Some(a),
+                _ => return DiskCheck::Changed,
+            }
+        } else {
+            None
+        };
+        DiskCheck::Matches { main, sidecars }
     }
 }
 
@@ -511,6 +630,10 @@ impl AppState {
         if opened.replacing.is_none() {
             self.speleodb_release_held_lock_detached();
         }
+        // Run streaming SHA-256 outside `project.lock()` so large file opens
+        // never block UI reads or commands, then re-verify with fast stat +
+        // in-memory fingerprint checks once the lock is held.
+        let disk_check = opened.check_still_on_disk_unlocked();
         let mut proj_guard = self
             .project
             .lock()
@@ -527,7 +650,25 @@ impl AppState {
                 return Err(NotCommitted::SessionMoved);
             }
         }
-        if !opened.still_on_disk() {
+        let open_same_file_changed = match (
+            proj_guard.as_ref().and_then(|p| p.file_path.as_deref()),
+            opened.project.file_path.as_deref(),
+            opened.file.fingerprint.as_ref(),
+        ) {
+            (Some(open_path), Some(new_path), Some(expected))
+                if super::project_io::same_file(open_path, new_path) =>
+            {
+                self.with_file(|f| {
+                    f.fingerprint
+                        .as_ref()
+                        .is_some_and(|live| !live.same_content(expected))
+                })
+            }
+            _ => false,
+        };
+        let still_on_disk = !open_same_file_changed
+            && disk_check.still_matches_locked(opened.project.file_path.as_deref());
+        if !still_on_disk {
             if if_changed == IfChanged::ReadAgain {
                 tracing::info!(
                     purpose = "keep the save guard on the bytes on disk",
@@ -1292,6 +1433,13 @@ impl LoadedOutput {
 }
 
 #[cfg(test)]
+impl Opened {
+    pub(super) fn still_on_disk(&self) -> bool {
+        !matches!(self.check_still_on_disk_unlocked(), DiskCheck::Changed)
+    }
+}
+
+#[cfg(test)]
 #[expect(
     clippy::unwrap_used,
     reason = "synthetic projects must encode and write successfully"
@@ -1465,5 +1613,42 @@ mod tests {
         assert!(!refusal.message.contains('\n'));
         assert!(refusal.message.len() < 500);
         assert_eq!(refusal.details.as_deref(), path.to_str());
+    }
+
+    #[test]
+    fn commit_opened_detects_on_disk_changes_and_session_moves_with_unlocked_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("survey.stalx");
+        std::fs::write(&path, project_text()).unwrap();
+        let state = AppState::new().unwrap();
+
+        let opened = state.read_project_file(&path).unwrap();
+        // Modify the file on disk after reading: ReadAgain must refuse.
+        let mut modified = Project::new("Survey Modified", None);
+        modified.settings.surface_elevation = Some(42.0);
+        let modified_bytes = encode(&modified, &Extras::default(), Mode::Normal).unwrap();
+        std::fs::write(&path, &modified_bytes).unwrap();
+        assert_eq!(
+            state
+                .commit_opened(opened, IfChanged::ReadAgain)
+                .unwrap_err(),
+            NotCommitted::ChangedWhileOpening
+        );
+
+        // Fresh read commits cleanly and updates the open project.
+        let fresh = state.read_project_file(&path).unwrap();
+        assert!(state.commit_opened(fresh, IfChanged::ReadAgain).is_ok());
+
+        // A reload whose session moved returns SessionMoved even if the file
+        // also changed on disk.
+        let mut reload = state.read_project_file(&path).unwrap();
+        reload.replacing = Some(state.speleodb_session_generation().wrapping_add(1));
+        std::fs::write(&path, project_text()).unwrap();
+        assert_eq!(
+            state
+                .commit_opened(reload, IfChanged::ReadAgain)
+                .unwrap_err(),
+            NotCommitted::SessionMoved
+        );
     }
 }

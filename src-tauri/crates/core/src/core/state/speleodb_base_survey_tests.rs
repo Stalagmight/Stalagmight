@@ -1247,3 +1247,47 @@ fn an_earlier_base_revision_installs_converted_with_its_digest() {
         assert!(has_kept_stations(&repo.files[PUSHED]), "the upload");
     });
 }
+
+#[test]
+fn a_copy_with_a_stale_mark_is_hashed_once_while_it_is_unchanged() {
+    use super::speleodb_base_survey::whole_reads;
+
+    crate::test_helpers::with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let _cache = TestCacheRoot::set(temp.path());
+        let (endpoint, _repo, dest) = setup(temp.path(), None);
+        let state = open_for_editing(&endpoint, &dest);
+        // Edit without saving: leaves a stale unpushed mark over BASE's survey.
+        set_elevation(&state, Some(12.5));
+        assert!(raw_mark(&dest));
+        drop(state);
+
+        let state = signed_in(&endpoint);
+        let before = whole_reads();
+        for _ in 0..3 {
+            assert!(!listed_unpushed(&state), "stale mark settles clean");
+        }
+        assert_eq!(
+            whole_reads() - before,
+            1,
+            "settled-stale copy is hashed once while unchanged"
+        );
+
+        // Save real work to the file: cache invalidates and reads once again.
+        let state = open_for_editing(&endpoint, &dest);
+        set_elevation(&state, Some(22.0));
+        save(&state);
+        drop(state);
+
+        let state = signed_in(&endpoint);
+        let before = whole_reads();
+        for _ in 0..3 {
+            assert!(listed_unpushed(&state), "saved work stays marked dirty");
+        }
+        assert_eq!(
+            whole_reads() - before,
+            1,
+            "changed file invalidates cached settled verdict and re-reads once"
+        );
+    });
+}

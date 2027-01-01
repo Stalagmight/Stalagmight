@@ -98,6 +98,25 @@ impl Fingerprint {
         Self::matches_open_file(open_regular(path)?, expected)
     }
 
+    /// Like [`Self::matches_path`], returning the `Metadata` of the exact open
+    /// handle that was hashed when content matches, or `Ok(None)` on mismatch.
+    pub fn matches_path_with_metadata(
+        path: &Path,
+        expected: &Self,
+    ) -> std::io::Result<Option<std::fs::Metadata>> {
+        let (file, metadata) = open_regular(path)?;
+        if metadata.len() != expected.len {
+            return Ok(None);
+        }
+        let modified = metadata.modified().ok();
+        match fingerprint_stream(file, &[], modified, expected.len) {
+            Ok(found) if found.same_content(expected) => Ok(Some(metadata)),
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Check a file whose final component must still be a regular file.
     pub fn matches_path_nofollow(path: &Path, expected: &Self) -> std::io::Result<bool> {
         Self::matches_open_file(crate::persistence::open_regular_nofollow(path)?, expected)

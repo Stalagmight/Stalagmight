@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use super::display_store::DisplayKeys;
 use super::open_file::FileState;
 use super::speleodb::local_dto;
-use super::speleodb_local_state::{probe_link, FileLink, LegacyRead};
+use super::speleodb_local_state::{probe_link_header_only, FileLink, LegacyRead};
 use super::AppState;
 use crate::core::loading::SpeleoManagedFile;
 use crate::models::SpeleoLink;
@@ -144,11 +144,10 @@ pub(super) fn check_link_in(root: Option<&Path>, path: &Path, link: &SpeleoLink)
     })
 }
 
-/// Read the version 2 header or the link on a private SQLite copy. A
-/// recovering probe sees commits behind a hot journal without changing a file
-/// the user may decide to leave alone.
+/// Read the version 2 header prefix or the link on a private SQLite copy.
+/// Foreign-copy checks only need link identity, never full-body mark settlement.
 fn link_row_of(path: &Path) -> Option<SpeleoLink> {
-    match probe_link(path, LegacyRead::Recover) {
+    match probe_link_header_only(path, LegacyRead::Recover) {
         FileLink::Read(link) => link,
         FileLink::Missing => None,
         FileLink::Unreadable(error) => {
@@ -1256,6 +1255,43 @@ mod tests {
                 & 0o777,
             0o755,
             "symlink target directory permissions must remain unchanged"
+        );
+    }
+
+    #[test]
+    fn foreign_link_uses_prefix_probe_without_full_body_settlement() {
+        use super::super::speleodb_base_survey::whole_reads;
+
+        let temp = tempfile::TempDir::new().expect("temp");
+        let root = temp.path().join("cache");
+        let foreign = temp
+            .path()
+            .join("elsewhere")
+            .join("dirty-with-digest.stalx");
+        let mut dirty_link = linked(ID);
+        dirty_link.has_unpushed_edits = true;
+        dirty_link.last_edit_at = Some("2026-11-09T10:00:00Z".to_owned());
+        write_v2(&foreign, "Linked", Some(&dirty_link));
+
+        // Stamp a vouched base_survey digest so `probe_settled` would read the
+        // entire file body to settle the mark, whereas `foreign_link_in` must
+        // stay prefix-only.
+        let bytes = std::fs::read(&foreign).expect("read");
+        let mut decoded = stalx_v2::decode(&bytes, &DecodeOptions::default()).expect("decode");
+        let digest = stalx_v2::survey_digest(&bytes, "abc123").expect("digest");
+        decoded.extras.local.speleodb.base_survey = Some(digest);
+        decoded.extras.local.speleodb.base_survey_edit = decoded.extras.local.speleodb.last_edit_at;
+        let rewritten = stalx_v2::rewrite_local(&bytes, &decoded.extras).expect("rewrite");
+        std::fs::write(&foreign, rewritten).expect("write");
+
+        let before = whole_reads();
+        let managed = refusal(foreign_link_in(Some(&root), &foreign))
+            .expect("foreign linked copy must still be refused");
+        assert_eq!(managed.project_id, ID);
+        assert_eq!(
+            whole_reads() - before,
+            0,
+            "foreign_link_in must not read the whole file body to settle unpushed marks"
         );
     }
 }

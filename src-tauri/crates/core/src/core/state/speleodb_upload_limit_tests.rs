@@ -280,7 +280,7 @@ fn the_push_fits_the_snapshot_before_uploading() {
         .find("save_project_at_generation(")
         .expect("the push saves first");
     let fit = stage
-        .find("push_snapshot(")
+        .find("push_snapshot_from_cached(")
         .expect("the push serializes and fits the snapshot");
     let staged = upload
         .find("self.speleodb_stage_upload(")

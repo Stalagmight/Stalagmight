@@ -612,15 +612,33 @@ impl CreditBudget {
     }
 
     pub fn check_project(mut self, project: &crate::survey::Project) -> Result<(), CreditLimit> {
+        // Reuse sets across lines and fast-path single-credit lines without
+        // allocating or hashing `storage_key()`.
+        let mut allocations: HashSet<*const SurveyCredit> = HashSet::new();
+        let mut values: HashSet<(&[Person], &[Person], Option<NaiveDate>)> = HashSet::new();
         for line in project.lines() {
-            // Hash a shared allocation only once. Equal teams can also arrive
-            // in separate allocations after an edit or a history replay.
-            let mut allocations = HashSet::new();
-            let mut values = HashSet::new();
-            for credit in line.shots.iter().filter_map(|s| s.credit.as_ref()) {
-                if allocations.insert(std::sync::Arc::as_ptr(credit))
-                    && values.insert(credit.storage_key())
-                {
+            let mut first: Option<&SurveyCredit> = None;
+            let mut using_sets = false;
+            for credit in line.shots.iter().filter_map(|s| s.credit.as_deref()) {
+                let ptr = std::ptr::from_ref(credit);
+                if !using_sets {
+                    match first {
+                        None => {
+                            first = Some(credit);
+                            self.charge(credit)?;
+                            continue;
+                        }
+                        Some(prev) if std::ptr::eq(prev, ptr) => continue,
+                        Some(prev) => {
+                            allocations.clear();
+                            values.clear();
+                            allocations.insert(std::ptr::from_ref(prev));
+                            values.insert(prev.storage_key());
+                            using_sets = true;
+                        }
+                    }
+                }
+                if allocations.insert(ptr) && values.insert(credit.storage_key()) {
                     self.charge(credit)?;
                 }
             }
@@ -1038,16 +1056,33 @@ impl LineCreditSummary {
 fn credit_counts<'a>(
     credits: impl IntoIterator<Item = &'a SurveyCredit>,
 ) -> Vec<(&'a SurveyCredit, u32)> {
-    let mut positions = HashMap::new();
-    let mut counts = Vec::new();
+    const LINEAR_LIMIT: usize = 8;
+    let mut positions: Option<HashMap<*const SurveyCredit, usize>> = None;
+    let mut counts: Vec<(&'a SurveyCredit, u32)> = Vec::new();
     for credit in credits {
-        let i = *positions
-            .entry(std::ptr::from_ref(credit))
-            .or_insert_with(|| {
+        let ptr = std::ptr::from_ref(credit);
+        if let Some(map) = positions.as_mut() {
+            let i = *map.entry(ptr).or_insert_with(|| {
                 counts.push((credit, 0_u32));
                 counts.len() - 1
             });
-        counts[i].1 = counts[i].1.saturating_add(1);
+            counts[i].1 = counts[i].1.saturating_add(1);
+            continue;
+        }
+        if let Some(entry) = counts.iter_mut().find(|(c, _)| std::ptr::eq(*c, ptr)) {
+            entry.1 = entry.1.saturating_add(1);
+        } else {
+            counts.push((credit, 1_u32));
+            if counts.len() > LINEAR_LIMIT {
+                positions = Some(
+                    counts
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (c, _))| (std::ptr::from_ref(*c), i))
+                        .collect(),
+                );
+            }
+        }
     }
     counts
 }

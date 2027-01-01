@@ -516,7 +516,7 @@ impl AppState {
     }
 
     pub(super) fn save_project(&self, path: Option<PathBuf>) -> CommandResult {
-        self.save_project_at_generation(path, None, |_, _, _| {})
+        self.save_project_at_generation(path, None, |_, _, _, _| {})
     }
 
     /// Save, refusing if the SpeleoDB session changed since `expected_generation`.
@@ -525,7 +525,7 @@ impl AppState {
         &self,
         path: Option<PathBuf>,
         expected_generation: Option<u64>,
-        capture: impl FnOnce(&Project, Extras, u64),
+        capture: impl FnOnce(&Project, Extras, u64, &CachedV2),
     ) -> CommandResult {
         self.save_with(
             path,
@@ -547,7 +547,7 @@ impl AppState {
             None,
             OnDisk::Overwrite,
             MAX_V2_FILE_BYTES as usize,
-            |_, _, _| {},
+            |_, _, _, _| {},
         )
     }
 
@@ -581,7 +581,7 @@ impl AppState {
         expected_generation: Option<u64>,
         on_disk: OnDisk,
         byte_cap: usize,
-        capture: impl FnOnce(&Project, Extras, u64),
+        capture: impl FnOnce(&Project, Extras, u64, &CachedV2),
     ) -> CommandResult {
         let mut proj_guard = self
             .project
@@ -1017,16 +1017,13 @@ impl AppState {
         if mark_cleared && !mutated_mid_save {
             file.extras.local.speleodb.unpushed_edits = false;
         }
-        let (written, saved_v2) = match payload {
+        let cached = match payload {
             SavePayload::Raw(bytes, layout) => {
-                let len = bytes.len();
-                (
-                    len,
-                    SavedV2::Indexed(CachedV2::from_encoded(std::sync::Arc::new(bytes), layout)),
-                )
+                CachedV2::from_encoded(std::sync::Arc::new(bytes), layout)
             }
-            SavePayload::Indexed(cached) => (cached.byte_len(), SavedV2::Indexed(cached)),
+            SavePayload::Indexed(cached) => cached,
         };
+        let written = cached.byte_len();
         let cleared_parity = file.legacy_parity.take().is_some();
         if !to_open_file || cleared_parity {
             file.session_id = next_file_session_id();
@@ -1038,7 +1035,7 @@ impl AppState {
             file.display_needs_seed = true;
             file.display_seq = file.display_seq.saturating_add(1);
         }
-        file.saved_bytes = Some((fingerprint.clone(), saved_v2));
+        file.saved_bytes = Some((fingerprint.clone(), SavedV2::Indexed(cached.clone())));
         file.fingerprint = Some(fingerprint);
         file.origin = FileOrigin::V2;
         file.upgrade_pending = false;
@@ -1051,7 +1048,7 @@ impl AppState {
         drop(_io_guard);
         // An ignore can change through the file lock alone. Use the metadata
         // and dirty sequence actually encoded, even if a newer edit is pending.
-        capture(project, extras, encoded_dirty_seq);
+        capture(project, extras, encoded_dirty_seq, &cached);
         drop(proj_guard);
         if self.display_persist.has_unpersisted_display() {
             if let Err(error) = self.display_persist.flush_now() {
@@ -1203,7 +1200,7 @@ impl AppState {
 
     #[cfg(test)]
     pub(super) fn save_with_byte_cap(&self, byte_cap: usize) -> CommandResult {
-        self.save_with(None, None, OnDisk::Checked, byte_cap, |_, _, _| {})
+        self.save_with(None, None, OnDisk::Checked, byte_cap, |_, _, _, _| {})
     }
 }
 

@@ -127,35 +127,33 @@ pub(super) fn failed_upload(err: &SpeleoDbError) -> FailedUpload {
     }
 }
 
-/// Serialize the open project for a push (plan 6.5 mode 2, 10.1): the canonical
-/// version 2 file without `local` (the dirty bit, the view, the sync state and
-/// the Unwind position never ride to the server, #197) and without redo; the
-/// undo history only when `keep_undo` (the project's undo mode is Full, #303),
-/// cut at the inherited watermark (`local.speleodb.inherited_through`: history
-/// loaded by a chain step is not authored here and must not ride into the new
-/// commit twice), then from the oldest end so the whole file fits `limit`
-/// (sdk#3, R2 H8: the newest entries are the ones kept).
-///
-/// SpeleoDB refuses a file over its upload limit only after the whole body has
-/// arrived, so the size is settled here, before a byte is sent: a survey that
-/// does not fit even without its history is refused with `UploadTooLarge`.
-///
-/// `extras` must be the open file's, with `history` the undo stack as it is now:
-/// the same in-memory snapshot as `project` (taken under one `project`
-/// acquisition by the push).
-pub(super) fn push_snapshot(
+/// Build the push snapshot from the already-validated [`CachedV2`] produced by
+/// the pre-push save, avoiding a second validation and survey-body encode pass.
+fn push_snapshot_from_cached(
+    cached: &crate::persistence::stalx_v2::CachedV2,
     project: &crate::models::survey::Project,
     extras: &crate::persistence::stalx_v2::Extras,
     keep_undo: bool,
     limit: u64,
 ) -> Result<PushSnapshot, SpeleoDbError> {
-    use crate::persistence::stalx_v2::{encode_with_report, EncodeError, Mode, PushOptions};
+    use crate::persistence::stalx_v2::PushOptions;
     let options = PushOptions {
         keep_undo,
         watermark: extras.local.speleodb.inherited_through,
         byte_cap: usize::try_from(limit).unwrap_or(usize::MAX),
     };
-    match encode_with_report(project, extras, Mode::ForPush(options)) {
+    finish_push_snapshot(cached.encode_for_push(project, extras, options), limit)
+}
+
+fn finish_push_snapshot(
+    encoded: Result<
+        (Vec<u8>, crate::persistence::stalx_v2::EncodeReport),
+        crate::persistence::stalx_v2::EncodeError,
+    >,
+    limit: u64,
+) -> Result<PushSnapshot, SpeleoDbError> {
+    use crate::persistence::stalx_v2::EncodeError;
+    match encoded {
         Ok((bytes, report)) => {
             let cut = &report.history;
             if cut.ambiguous_inheritance {
@@ -168,7 +166,7 @@ pub(super) fn push_snapshot(
                     size_cut = cut.size_cut,
                     size = report.size,
                     limit,
-                    purpose = "fit the upload under the server size limit (sdk#3)",
+                    purpose = "fit the upload under the server size limit",
                     "speleodb push: cut the uploaded undo history; the live project is untouched"
                 );
             }
@@ -736,7 +734,7 @@ impl AppState {
                 };
                 self.speleodb_note_upload_answered(generation, project_id, tip.as_deref());
                 let project = self.speleodb_push_project_guard(generation)?;
-                self.speleodb_record_landing(project.as_ref(), None, |l| {
+                self.speleodb_record_landing(project.as_ref(), None, None, |l| {
                     l.base_commit_sha = tip.clone();
                     l.has_unpushed_edits = false;
                     l.last_edit_at = None;
@@ -790,7 +788,7 @@ impl AppState {
         let saved = self.save_project_at_generation(
             None,
             Some(generation),
-            |survey, mut extras, snapshot_dirty_seq| {
+            |survey, mut extras, snapshot_dirty_seq, cached| {
                 let snapshot_revision = self.current_revision();
                 let keep_undo = self
                     .undo_policy_for(self.speleo_link().as_ref())
@@ -813,7 +811,8 @@ impl AppState {
                     (history, newest)
                 };
                 extras.history = history;
-                let snapshot = push_snapshot(
+                let snapshot = push_snapshot_from_cached(
+                    cached,
                     survey,
                     &extras,
                     keep_undo,
@@ -1060,56 +1059,59 @@ impl AppState {
                 let head = new_base.clone();
                 let project = self.speleodb_push_project_guard(generation)?;
                 let current_dirty_seq = self.with_file(|file| file.dirty_seq);
-                self.speleodb_record_landing(project.as_ref(), landed_bytes, |l| {
-                    // NEVER let a successful push move BASE BACKWARD. A None BASE
-                    // over a dirty copy fences straight to Diverged, then walks the
-                    // whole history to the service-account creation root and calls
-                    // that a stranger's commit; the user gets a divergence prompt
-                    // against their own just-landed push. Keeping the previous BASE
-                    // instead costs at most one redundant ancestry recovery on the
-                    // next push, which is exactly what that machinery is for. Mirrors
-                    // the same guard the revision-restore path already applies.
-                    //
-                    // Presence is a sufficient test only because
-                    // the SDK upload response now populates `latest_commit`
-                    // SOLELY from the 200 envelope's authoritative top-level
-                    // `hexsha`. It used to fall back to the response's own
-                    // eventually-consistent `latest_commit`, which is documented (and
-                    // was observed live) still pointing at the PRIOR tip right after
-                    // a push - a stale ancestor that sails through this check and
-                    // moves BASE backward past every intervening commit, which is the
-                    // exact failure the guard is here to prevent.
-                    if new_base.is_some() {
-                        l.base_commit_sha = new_base;
-                    } else {
-                        tracing::warn!(
-                            project_id,
-                            "upload 200 carried no commit sha; keeping the previous BASE \
-                             rather than resetting it to the empty-repo sentinel"
-                        );
-                    }
-                    // SDB-SYN-2: require monotonic revision + file.dirty_seq
-                    // equality (covers both survey edits and warning-ignore
-                    // mutations) AND push-start wall-clock fence so backwards
-                    // NTP/VM clock jumps during an in-flight upload never clear
-                    // unpushed edits.
-                    if self.current_revision() == snapshot_revision
-                        && current_dirty_seq == snapshot_dirty_seq
-                        && sync::edits_captured_by_push(
-                            l.last_edit_at.as_deref(),
-                            Some(&push_start),
-                        )
-                    {
-                        l.has_unpushed_edits = false;
-                        l.last_edit_at = None;
-                    } else {
-                        // An edit after push_start is not in the commit. Set, not
-                        // kept: a save may have cleared a stale mark while the
-                        // upload ran (S2), over the BASE this landing replaces.
-                        l.has_unpushed_edits = true;
-                    }
-                })?;
-                self.speleodb_clear_undo_after_push(project.as_ref(), undo_cutoff);
+                self.speleodb_record_landing(
+                    project.as_ref(),
+                    landed_bytes,
+                    Some(undo_cutoff),
+                    |l| {
+                        // NEVER let a successful push move BASE BACKWARD. A None BASE
+                        // over a dirty copy fences straight to Diverged, then walks the
+                        // whole history to the service-account creation root and calls
+                        // that a stranger's commit; the user gets a divergence prompt
+                        // against their own just-landed push. Keeping the previous BASE
+                        // instead costs at most one redundant ancestry recovery on the
+                        // next push, which is exactly what that machinery is for. Mirrors
+                        // the same guard the revision-restore path already applies.
+                        //
+                        // Presence is a sufficient test only because
+                        // the SDK upload response now populates `latest_commit`
+                        // SOLELY from the 200 envelope's authoritative top-level
+                        // `hexsha`. It used to fall back to the response's own
+                        // eventually-consistent `latest_commit`, which is documented (and
+                        // was observed live) still pointing at the PRIOR tip right after
+                        // a push - a stale ancestor that sails through this check and
+                        // moves BASE backward past every intervening commit, which is the
+                        // exact failure the guard is here to prevent.
+                        if new_base.is_some() {
+                            l.base_commit_sha = new_base;
+                        } else {
+                            tracing::warn!(
+                                project_id,
+                                "upload 200 carried no commit sha; keeping the previous BASE \
+                                 rather than resetting it to the empty-repo sentinel"
+                            );
+                        }
+                        // Require monotonic revision + file.dirty_seq equality
+                        // (covers both survey edits and warning-ignore mutations)
+                        // and push-start wall-clock fence so backwards clock
+                        // jumps during an in-flight upload never clear unpushed edits.
+                        if self.current_revision() == snapshot_revision
+                            && current_dirty_seq == snapshot_dirty_seq
+                            && sync::edits_captured_by_push(
+                                l.last_edit_at.as_deref(),
+                                Some(&push_start),
+                            )
+                        {
+                            l.has_unpushed_edits = false;
+                            l.last_edit_at = None;
+                        } else {
+                            // An edit after push_start is not in the commit. Set, not
+                            // kept: a save may have cleared a stale mark while the
+                            // upload ran, over the BASE this landing replaces.
+                            l.has_unpushed_edits = true;
+                        }
+                    },
+                )?;
                 drop(project);
                 // R3, the lost race: SpeleoDB has no conditional upload, so another
                 // session of the account may have landed a revision between the
@@ -1156,6 +1158,7 @@ impl AppState {
                     self.speleodb_record_landing(
                         project.as_ref(),
                         Some(snapshot.bytes.as_slice()),
+                        Some(undo_cutoff),
                         |l| {
                             if self.current_revision() == snapshot_revision
                                 && current_dirty_seq == snapshot_dirty_seq
@@ -1172,7 +1175,6 @@ impl AppState {
                             }
                         },
                     )?;
-                    self.speleodb_clear_undo_after_push(project.as_ref(), undo_cutoff);
                     return Ok(landed);
                 }
                 // Plan 12.1: a server that does not take version 2 yet refuses this
@@ -1326,19 +1328,11 @@ impl AppState {
         }
     }
 
-    /// Record what a CONCLUDED landing changes on the link (BASE, the dirty bit)
-    /// and, when `pushed` (the bytes that went up) is the copy's BASE now, the
-    /// digest of their survey as BASE's (S2): in memory first, then made durable
-    /// by the local-only save (`speleodb_record_landed_link`).
+    /// Record a concluded landing's link changes and optional clear-on-push
+    /// undo pruning in memory, then persist both in one atomic local-only write.
     ///
-    /// The commit is on the server whatever the disk says, so a failed save is
-    /// logged, never returned (review G-speleodb-7). Returning it reported a push
-    /// failure for a commit that landed and skipped the clear-on-push, so the next
-    /// push shipped the same history again. Memory is the authority from here: the
-    /// clear-on-push still runs, and the next save writes both (a file another
-    /// program changed goes through the save-conflict prompt first; a copy reopened
-    /// from the stale disk recovers by ancestry, its BASE behind our own commit).
-    /// Only a link that is gone is an error: then nothing was recorded at all.
+    /// A failed disk write is logged rather than returned because the commit is
+    /// already on the server; memory holds both updates for the next save.
     #[expect(
         clippy::result_large_err,
         reason = "preserve the shared structured IPC recovery payload"
@@ -1347,15 +1341,30 @@ impl AppState {
         &self,
         open: Option<&crate::models::survey::Project>,
         pushed: Option<&[u8]>,
+        undo_cutoff: Option<chrono::DateTime<chrono::Utc>>,
         record: impl FnOnce(&mut crate::models::SpeleoLink),
     ) -> Result<(), SpeleoErrorDto> {
-        match self.speleodb_record_landed_link(open, pushed, record) {
-            Ok(()) => Ok(()),
-            Err(SpeleoDbError::NoRemoteProject) => Err(local_dto(SpeleoDbError::NoRemoteProject)),
+        self.speleodb_apply_landed_link_in_memory(pushed, record)
+            .map_err(local_dto)?;
+        let cleared =
+            undo_cutoff.map(|cutoff| (cutoff, self.clear_undo_after_push_in_memory(cutoff)));
+        match self.persist_local_state_at(open.and_then(|p| p.file_path.clone())) {
+            Ok(()) => {
+                if let Some((cutoff, (dropped, remaining))) = cleared {
+                    tracing::info!(
+                        dropped,
+                        remaining,
+                        undo_cutoff = %cutoff,
+                        purpose = "avoid duplicating pushed history in the next commit",
+                        "Persisted the landed push bookkeeping and undo cleanup"
+                    );
+                }
+                Ok(())
+            }
             Err(e) => {
                 tracing::warn!(
                     error = %e,
-                    purpose = "record a landed push (review G-speleodb-7)",
+                    purpose = "record a landed push and undo cleanup",
                     "speleodb push: the commit landed, but its bookkeeping could not be \
                      saved; it is recorded in memory and the next save writes it"
                 );
@@ -1415,39 +1424,10 @@ impl AppState {
         }
     }
 
-    /// [#303] Clear-on-push (q8 / Q25): after a CONFIRMED push, drop the undo entries
-    /// that push carried and the whole redo stack.
-    ///
-    /// The operations are on the server now, inside the commit just made. Keeping them
-    /// locally would put them in the NEXT commit as well, which is the duplication this
-    /// issue exists to remove - and the hybrid model's answer to "undo past the last
-    /// commit" is the explicit Unwind, which fetches that commit's history back.
-    ///
-    /// Bounded by a cutoff, not "clear everything": an edit recorded after the
-    /// snapshot was taken is NOT on the server, and the arms above deliberately keep its
-    /// dirty bit so the next push carries it. Its undo entry has to survive with it, or
-    /// that push would upload a dirty project whose pending edit had no history.
-    ///
-    /// [#303] That cutoff is `undo_cutoff` from the push site, NOT the wall-clock
-    /// `push_start` the dirty-bit arms use. Stack stamps are ordered by the stack itself
-    /// and can sit slightly ahead of the wall clock, and an entry above the cutoff is
-    /// never cleared - so the next push would carry it a second time. See the push site
-    /// for why the two instants have to stay separate.
-    ///
-    /// Runs in EVERY mode. In Disabled mode nothing was uploaded, but a push still ends
-    /// the undo session (Q23) - one rule, so "what happened to my history" has one
-    /// answer.
-    ///
-    /// Best-effort because the push has already landed. Poisoned guards are recovered;
-    /// a disk failure retains the chain metadata so stale rows still fail closed on reopen.
-    ///
-    /// Runs under the push's `project` guard (`open` is the project in it), so it
-    /// serializes with every session boundary.
-    pub(super) fn speleodb_clear_undo_after_push(
+    fn clear_undo_after_push_in_memory(
         &self,
-        open: Option<&crate::models::survey::Project>,
         undo_cutoff: chrono::DateTime<chrono::Utc>,
-    ) {
+    ) -> (usize, usize) {
         let file_watermark = self.with_file(|file| file.extras.local.speleodb.inherited_through);
         let (effective_cutoff, dropped, remaining) = {
             let mut stack = self
@@ -1472,8 +1452,8 @@ impl AppState {
                 .inherited_through
                 .map_or(effective_cutoff, |mark| effective_cutoff.max(mark));
             // While the survey has unsaved changes the local-only save writes the
-            // history the file last held, not the stack (open_file.rs): cut that one
-            // the same way, so the disk never keeps pushed entries as fresh history.
+            // history the file last held, not the stack: cut that one the same way
+            // so the disk never keeps pushed entries as fresh history.
             let saved = &mut file.saved_history;
             saved
                 .undo
@@ -1484,23 +1464,51 @@ impl AppState {
             file.extras.local.speleodb.unwound_from = None;
             file.extras.local.speleodb.inherited_through = None;
         });
-        // ONE local-only save writes the cut history and the cleared chain metadata
-        // together. If it fails the disk keeps both as they were (the old rows still
-        // fall under the old watermark), and the next save writes them together.
+        (dropped, remaining)
+    }
+
+    /// Clear pushed undo entries up to `undo_cutoff`, reset unwind chain state,
+    /// and persist via one local-only write. Caller holds the `project` guard.
+    #[cfg(test)]
+    pub(super) fn speleodb_clear_undo_after_push(
+        &self,
+        open: Option<&crate::models::survey::Project>,
+        undo_cutoff: chrono::DateTime<chrono::Utc>,
+    ) {
+        let (dropped, remaining) = self.clear_undo_after_push_in_memory(undo_cutoff);
         match self.persist_local_state_at(open.and_then(|p| p.file_path.clone())) {
             Ok(()) => tracing::info!(
                 dropped,
                 remaining,
                 undo_cutoff = %undo_cutoff,
-                purpose = "avoid duplicating pushed history in the next commit (#303)",
+                purpose = "avoid duplicating pushed history in the next commit",
                 "Persisted the undo cleanup for a confirmed push"
             ),
             Err(e) => tracing::warn!(
                 error = %e,
                 dropped,
-                purpose = "persist confirmed-push undo cleanup (#303)",
+                purpose = "persist confirmed-push undo cleanup",
                 "could not persist the pruned history; it is cut in memory and the next save writes it"
             ),
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn push_snapshot(
+    project: &crate::models::survey::Project,
+    extras: &crate::persistence::stalx_v2::Extras,
+    keep_undo: bool,
+    limit: u64,
+) -> Result<PushSnapshot, SpeleoDbError> {
+    use crate::persistence::stalx_v2::{encode_with_report, Mode, PushOptions};
+    let options = PushOptions {
+        keep_undo,
+        watermark: extras.local.speleodb.inherited_through,
+        byte_cap: usize::try_from(limit).unwrap_or(usize::MAX),
+    };
+    finish_push_snapshot(
+        encode_with_report(project, extras, Mode::ForPush(options)),
+        limit,
+    )
 }

@@ -53,6 +53,8 @@ const OTHER_SERVER_ERROR: &str = "There has been a problem accessing GitLab: `ti
 enum Upload {
     /// 200 with `PUSHED`, which lands on the history.
     Accept,
+    /// 304 Not Modified (remote already matches).
+    NotModified,
     /// `status` and the reason given with nothing landed: a server that does
     /// not take version 2 yet ([`NO_V2`]), one that finds the file invalid
     /// ([`V2_REASON`]), or a transient failure.
@@ -113,6 +115,7 @@ fn server_touching(upload: Upload, touch: Option<PathBuf>) -> (String, Arc<Mutex
                         landed = true;
                         (status, refusal(reason))
                     }
+                    Upload::NotModified => (304, String::new()),
                     Upload::Accept => {
                         if let Some(path) = &touch {
                             if let Ok(mut file) =
@@ -234,9 +237,11 @@ fn reverse_the_line(state: &AppState) {
 
 thread_local! {
     static CHECK_CAPTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static STAGE_LOCAL_WRITES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) fn check_capture(state: &AppState, path: Option<&Path>, snapshot: &[u8]) {
+    STAGE_LOCAL_WRITES.with(|slot| slot.set(Some(super::open_file::local_persist_writes())));
     if !CHECK_CAPTURE.take() {
         return;
     }
@@ -1064,4 +1069,50 @@ fn confirmed_push_of_unordered_inherited_history_with_concurrent_edit_never_leak
             "subsequent push must not expose inherited 2099 entry as local history"
         );
     });
+}
+
+#[test]
+fn confirmed_push_persists_landing_and_undo_cleanup_in_one_atomic_write() {
+    use super::open_file::local_persist_writes;
+
+    for (label, mode, expected_base) in [
+        ("200", Upload::Accept, PUSHED),
+        ("304", Upload::NotModified, BASE),
+    ] {
+        crate::test_helpers::with_isolated_config(|| {
+            let temp = tempfile::tempdir().expect("temp");
+            let _cache = TestCacheRoot::set(temp.path());
+            let (endpoint, _seen) = server(mode);
+            let (path, state) = editing(temp.path(), &endpoint);
+            reverse_the_line(&state);
+            state.speleodb_set_unwound_from(Some("older-sha"));
+
+            STAGE_LOCAL_WRITES.with(|slot| slot.set(None));
+            let pushed = state
+                .speleodb_push_only_acknowledged(Some(format!("Single write {label}")), true)
+                .expect("push");
+            let after_stage = STAGE_LOCAL_WRITES
+                .with(std::cell::Cell::take)
+                .expect("stage capture ran");
+            let post_upload_writes = local_persist_writes() - after_stage;
+            assert!(
+                matches!(pushed, PushResult::Pushed { .. }),
+                "{label}: {pushed:?}"
+            );
+            assert_eq!(
+                post_upload_writes, 1,
+                "{label}: confirmed push must merge landing and undo cleanup into one atomic write"
+            );
+
+            let on_disk = link_on_disk(&path).expect("linked");
+            assert_eq!(on_disk.base_commit_sha.as_deref(), Some(expected_base));
+            assert!(!on_disk.has_unpushed_edits);
+            let file = decoded(&path);
+            assert!(file.extras.history.undo.is_empty());
+            assert!(file.extras.history.redo.is_empty());
+            assert_eq!(file.extras.local.speleodb.unwound_from, None);
+            assert_eq!(file.extras.local.speleodb.inherited_through, None);
+            assert!(file.extras.local.speleodb.base_survey.is_some());
+        });
+    }
 }

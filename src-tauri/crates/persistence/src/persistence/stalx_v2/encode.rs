@@ -25,10 +25,10 @@ use super::{
 };
 
 mod history;
-#[cfg(test)]
-pub(super) use history::inherited_prefix;
-use history::{fit_newest, fit_undo_with_ignores, history_for, PushFitBounds};
-pub(super) use history::{parse_top_level_time, write_history};
+pub(super) use history::{
+    fit_newest, fit_undo_with_ignores, history_for, parse_top_level_time, write_history,
+    PushFitBounds,
+};
 
 fn encode_poll(options: &DecodeOptions) -> impl Fn() -> Result<(), EncodeError> + '_ {
     let poll = options.record_poll();
@@ -61,7 +61,7 @@ fn check_keys<'a>(
     Ok(())
 }
 
-fn checked_requires<'a>(
+pub(super) fn checked_requires<'a>(
     extras: &'a Extras,
     link: Option<&super::SpeleoDbLink>,
     options: &DecodeOptions,
@@ -147,7 +147,7 @@ fn check_local_counts(local: &LocalState, options: &DecodeOptions) -> Result<(),
     Ok(())
 }
 
-fn check_history_count(
+pub(super) fn check_history_count(
     undo: &[RawJson],
     redo: &[RawJson],
     options: &DecodeOptions,
@@ -303,6 +303,8 @@ pub struct EncodedLayout {
     pub(super) speleodb_local: Range<usize>,
     pub(super) legacy_display: Option<Range<usize>>,
     pub(super) body: Range<usize>,
+    pub(super) body_records_start: usize,
+    pub(super) body_tail_start: usize,
     pub(super) has_ignores: bool,
     pub(super) history: Option<Range<usize>>,
     pub(super) digest_members: Vec<(Cow<'static, str>, Range<usize>)>,
@@ -612,6 +614,8 @@ fn write_validated(
         speleodb_local: header_end..body_start,
         legacy_display,
         body: body_start..body_end,
+        body_records_start: records_start,
+        body_tail_start: tail_start,
         has_ignores: extras.ignored_warnings.len() > report.ignores_dropped,
         history: (history_end > history_start).then_some(history_start..history_end),
         digest_members,
@@ -1089,7 +1093,7 @@ fn write_imports(
 
 /// Write `ignored_warnings`, `imports`, and preserved unknown top-level
 /// members. Returns how many ignores were left out.
-fn write_body_tail(
+pub(super) fn write_body_tail(
     out: &mut Output<'_>,
     records_start: usize,
     project: &Project,
@@ -1464,17 +1468,42 @@ impl CreditIndex {
         if line.shots.iter().all(|shot| self.index(shot) == first) {
             return first;
         }
-        let mut counts = HashMap::new();
+        // Fast inline tally for lines with up to 8 distinct credits (avoids a
+        // per-line HashMap allocation on mixed-credit lines).
+        let mut small: [(Option<u64>, usize, usize); 8] = [(None, 0, 0); 8];
+        let mut len = 0usize;
+        let mut overflow: Option<HashMap<Option<u64>, (usize, std::cmp::Reverse<usize>)>> = None;
         for (i, shot) in line.shots.iter().enumerate() {
-            let entry = counts
-                .entry(self.index(shot))
-                .or_insert((0usize, std::cmp::Reverse(i)));
-            entry.0 += 1;
+            let id = self.index(shot);
+            if let Some(map) = overflow.as_mut() {
+                let entry = map.entry(id).or_insert((0, std::cmp::Reverse(i)));
+                entry.0 += 1;
+                continue;
+            }
+            if let Some(slot) = small[..len].iter_mut().find(|(k, _, _)| *k == id) {
+                slot.1 += 1;
+            } else if len < small.len() {
+                small[len] = (id, 1, i);
+                len += 1;
+            } else {
+                let mut map = HashMap::with_capacity(16);
+                for &(k, count, first_i) in &small[..len] {
+                    map.insert(k, (count, std::cmp::Reverse(first_i)));
+                }
+                map.insert(id, (1, std::cmp::Reverse(i)));
+                overflow = Some(map);
+            }
         }
-        counts
-            .into_iter()
-            .max_by_key(|(_, rank)| *rank)
-            .and_then(|(id, _)| id)
+        if let Some(map) = overflow {
+            map.into_iter()
+                .max_by_key(|(_, rank)| *rank)
+                .and_then(|(id, _)| id)
+        } else {
+            small[..len]
+                .iter()
+                .max_by_key(|&&(_, count, first_i)| (count, std::cmp::Reverse(first_i)))
+                .and_then(|&(id, _, _)| id)
+        }
     }
 }
 

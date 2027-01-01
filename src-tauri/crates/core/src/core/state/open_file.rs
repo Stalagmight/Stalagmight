@@ -39,7 +39,7 @@ use crate::persistence::migrate::{
 };
 use crate::persistence::stalx_v2::{
     CachedV2, CachedWriteError, Extras, Fingerprint, Guard, History, IgnoredWarning, LocalSync,
-    SpeleoDbLink, WriteError,
+    ReadOnly, SpeleoDbLink, WriteError,
 };
 
 use super::conversion_notice::{ConversionFile, ConversionNotice, ConversionNoticeView};
@@ -520,6 +520,23 @@ pub(super) fn write_error(e: &WriteError) -> LocalSaveError {
     }
 }
 
+/// Build a narrow [`Extras`] snapshot containing only fields read by
+/// [`CachedV2::write_local_atomic`], skipping `ignored_warnings` and `generator`.
+fn local_rewrite_extras(file: &FileState) -> Extras {
+    let mut local = file.extras.local.clone();
+    local.keep_legacy_display = file.display_needs_seed;
+    Extras {
+        generator: String::new(),
+        requires: file.extras.requires.clone(),
+        speleodb: file.extras.speleodb.clone(),
+        local,
+        ignored_warnings: Vec::new(),
+        history: History::default(),
+        preserved: file.extras.preserved.clone(),
+        read_only: file.extras.read_only.as_ref().map(|_| ReadOnly::default()),
+    }
+}
+
 impl AppState {
     /// Run `f` on the open project's file state.
     pub(crate) fn with_file<R>(&self, f: impl FnOnce(&mut FileState) -> R) -> R {
@@ -672,12 +689,11 @@ impl AppState {
                 return Ok(());
             };
             let saved = file.saved_for(&expected);
-            let mut extras = file.extras.clone();
-            extras.local.keep_legacy_display = file.display_needs_seed;
-            // FC-3: always preserve unread future-format history verbatim on
-            // disk until a real save replaces it, even if `file.dirty` is set.
-            // IO-04: when keeping file history verbatim, `write_local_atomic`
-            // ignores `extras.history`, so skip cloning `saved_history`.
+            let mut extras = local_rewrite_extras(&file);
+            // Always preserve unread future-format history verbatim on disk
+            // until a real save replaces it, even if `file.dirty` is set.
+            // When keeping file history verbatim, `write_local_atomic` ignores
+            // `extras.history`, so skip cloning `saved_history`.
             let keep_file_history = keep_history || file.history_unread;
             if !keep_file_history {
                 extras.history = if file.dirty {
@@ -720,6 +736,8 @@ impl AppState {
             CachedWriteError::Encode(err) => LocalSaveError::Encode(err.to_string()),
             CachedWriteError::Write(err) => write_error(&err),
         })?;
+        #[cfg(test)]
+        LOCAL_PERSIST_WRITES.with(|writes| writes.set(writes.get() + 1));
         let mut file = self
             .file
             .lock()
@@ -1020,5 +1038,60 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .and_then(|p| p.file_path.clone())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Count of atomic disk writes performed by [`AppState::persist_local_state_with`].
+    static LOCAL_PERSIST_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Number of atomic disk writes performed by `persist_local_state_with` on this thread.
+#[cfg(test)]
+pub(super) fn local_persist_writes() -> usize {
+    LOCAL_PERSIST_WRITES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "unit tests construct synthetic projects and expect encoding to succeed"
+)]
+mod tests {
+    use super::*;
+    use crate::models::survey::Project;
+    use crate::persistence::stalx_v2::{encode_validated_with_layout, Mode, ValidatedProject};
+
+    #[test]
+    fn narrow_local_rewrite_snapshot_skips_ignored_warnings_and_is_byte_identical() {
+        let project = Project::new("Narrow", None);
+        let mut extras = Extras::default();
+        extras.ignored_warnings = (0..50)
+            .map(|i| IgnoredWarning {
+                shot: format!("shot-{i}"),
+                code: "SHORT_SHOT".to_string(),
+                at: Utc::now(),
+                comment: Some("keep out of local clone".to_string()),
+            })
+            .collect();
+        let validated = ValidatedProject::validate(&project).unwrap();
+        let (bytes, _, layout) =
+            encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap();
+        let cached = CachedV2::from_encoded(Arc::new(bytes), layout);
+
+        let mut file = FileState {
+            extras: extras.clone(),
+            ..FileState::default()
+        };
+        file.extras.local.speleodb.unpushed_edits = true;
+
+        let narrow = local_rewrite_extras(&file);
+        assert!(narrow.ignored_warnings.is_empty());
+        assert!(narrow.generator.is_empty());
+        assert_eq!(
+            cached.with_local(&narrow, true).unwrap().to_bytes(),
+            cached.with_local(&file.extras, true).unwrap().to_bytes()
+        );
     }
 }

@@ -1106,3 +1106,100 @@ fn skip_non_survey_matches_full_decode_validation_and_limits() {
     let err = read_bytes(bad_history.as_bytes(), &ReadOptions::default()).unwrap_err();
     assert_eq!(invalid_kind(&err), Some(InvalidKind::Corrupt), "{err}");
 }
+
+#[test]
+#[ignore = "bench: run on demand in release"]
+#[expect(clippy::print_stdout, reason = "benchmark output")]
+fn bench_json_read_v2() {
+    use stalagmight_persistence::persistence::stalx_v2::{History, IgnoredWarning, RawJson};
+    use std::time::{Duration, Instant};
+
+    let mut p = Project::new("Reader Bench", Some("Synthetic".to_string()));
+    for i in 0..800usize {
+        let shots: Vec<ShotData> = (0..25)
+            .map(|j| ShotData {
+                uuid: Some(format!("11111111-{i:04x}-4000-8000-{j:012x}")),
+                azimuth_in: ((i * 13 + j * 7) % 360) as f64,
+                azimuth_out: ((i * 13 + j * 7) % 360) as f64,
+                length: 5.25,
+                depth_in: 10.0,
+                depth_out: 10.5,
+                left: Some(2.0),
+                right: Some(2.5),
+                up: Some(1.5),
+                down: Some(1.0),
+                ..Default::default()
+            })
+            .collect();
+        let start = if i == 0 {
+            StartAt::New
+        } else {
+            StartAt::Station(p.lines()[0].start)
+        };
+        p.add_line(meta(&format!("L{i}")), start, shots).unwrap();
+    }
+    let first = p.lines()[0].start;
+    p.set_placement(first, 0.0, 0.0).unwrap();
+
+    let mut extras = Extras::default();
+    extras.history = History {
+        undo: (0..100)
+            .map(|i| {
+                RawJson::parse(&format!(
+                    r#"{{"t":"2026-12-01T12:00:{:02}Z","k":"edit","payload":"{}"}}"#,
+                    i % 60,
+                    "x".repeat(4096)
+                ))
+                .unwrap()
+            })
+            .collect(),
+        redo: Vec::new(),
+    };
+    extras.ignored_warnings = p
+        .lines()
+        .iter()
+        .take(40)
+        .flat_map(|l| &l.shots)
+        .map(|s| IgnoredWarning {
+            shot: s.uuid.clone(),
+            code: "SHORT_SHOT".to_string(),
+            at: p.created_at,
+            comment: Some("verified".to_string()),
+        })
+        .collect();
+
+    let bytes = stalx_v2::encode(&p, &extras, Mode::Normal).unwrap();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("reader-bench.stalx");
+    std::fs::write(&path, &bytes).unwrap();
+
+    fn time_fn(reps: usize, mut f: impl FnMut()) -> f64 {
+        f();
+        let mut samples: Vec<Duration> = (0..reps)
+            .map(|_| {
+                let t = Instant::now();
+                f();
+                t.elapsed()
+            })
+            .collect();
+        samples.sort();
+        samples[samples.len() / 2].as_secs_f64() * 1e3
+    }
+
+    let bytes_ms = time_fn(7, || {
+        let s = read_bytes(&bytes, &ReadOptions::default()).unwrap();
+        assert_eq!(s.sections.len(), 800);
+    });
+    let file_ms = time_fn(7, || {
+        let s = read_file_with(&path, &ReadOptions::default()).unwrap();
+        assert_eq!(s.sections.len(), 800);
+    });
+    let stations_ms = time_fn(7, || {
+        let s = read_file_with(&path, &with_stations()).unwrap();
+        assert!(s.stations.is_some());
+    });
+    println!(
+        "| stalx-reader 20k shots + 400KB history + 1k ignores | {} bytes | read_bytes {bytes_ms:.2} ms | read_file {file_ms:.2} ms | read_file+stations {stations_ms:.2} ms |",
+        bytes.len()
+    );
+}

@@ -295,7 +295,7 @@ impl AppState {
                 .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
         }
         let save =
-            self.save_project_at_generation(Some(dest.clone()), Some(generation), |_, _, _| {});
+            self.save_project_at_generation(Some(dest.clone()), Some(generation), |_, _, _, _| {});
         if !save.success {
             return Err(local_dto(SpeleoDbError::Io(format!(
                 "failed to write project into the SpeleoDB cache: {}",

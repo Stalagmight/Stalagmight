@@ -405,16 +405,22 @@ impl<'de> Deserialize<'de> for Val {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Credits {
     pub(crate) table: Vec<Arc<SurveyCredit>>,
+    by_ptr: HashMap<usize, u32>,
     index: HashMap<Arc<SurveyCredit>, u32>,
 }
 
 impl Credits {
     pub(crate) fn intern(&mut self, credit: &Arc<SurveyCredit>) -> u32 {
+        let ptr = Arc::as_ptr(credit) as usize;
+        if let Some(&i) = self.by_ptr.get(&ptr) {
+            return i;
+        }
         if let Some(&i) = self.index.get(credit) {
             return i;
         }
         let i = self.table.len() as u32;
         self.table.push(Arc::clone(credit));
+        self.by_ptr.insert(ptr, i);
         self.index.insert(Arc::clone(credit), i);
         i
     }

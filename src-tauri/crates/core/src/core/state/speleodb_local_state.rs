@@ -74,14 +74,25 @@ pub(super) enum LegacyRead {
     Recover,
 }
 
-/// The SpeleoDB link of the `.stalx` at `path`, the one reader every link
-/// reader shares (plan 6.1): the identity from `speleodb` and the sync state
-/// from `local.speleodb` of a version 2 header, or the `speleo_link` row of a
-/// legacy file. A version 2 copy marked un-uploaded that holds exactly its
-/// BASE survey reads as clean (`speleodb_base_survey`, S2): only such a copy
-/// is read whole.
+/// The SpeleoDB link of the `.stalx` at `path`, settling a stale unpushed mark
+/// against its BASE digest when present.
 pub(super) fn probe_link(path: &Path, legacy: LegacyRead) -> FileLink {
-    let header = match super::speleodb_base_survey::probe_settled(path) {
+    probe_link_with(path, legacy, true)
+}
+
+/// Prefix-only SpeleoDB link probe for callers that only need link identity
+/// (e.g. foreign-copy checks) and do not need full-body mark settlement.
+pub(super) fn probe_link_header_only(path: &Path, legacy: LegacyRead) -> FileLink {
+    probe_link_with(path, legacy, false)
+}
+
+fn probe_link_with(path: &Path, legacy: LegacyRead, settle: bool) -> FileLink {
+    let probed = if settle {
+        super::speleodb_base_survey::probe_settled(path)
+    } else {
+        crate::persistence::stalx_v2::probe_path(path)
+    };
+    let header = match probed {
         Ok(header) => header,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return FileLink::Missing,
         Err(e) => return FileLink::Unreadable(e.to_string()),
