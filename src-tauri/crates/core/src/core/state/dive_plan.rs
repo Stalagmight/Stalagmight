@@ -184,9 +184,15 @@ fn probe_ownership(ctx: &PlnxContext) -> Result<Ownership, String> {
     Ok(classify_ownership(stored, ctx))
 }
 
-/// Open the store at `path` for use.
+/// Open the store at `path` for writing.
 fn open_store(path: &Path) -> Result<PlnxStore, String> {
     PlnxStore::open(path).map_err(|e| plans_not_opened(path, "Could not open dive plans", &e))
+}
+
+/// Open an existing store at `path` read-only for listing or loading.
+fn open_store_read_only(path: &Path) -> Result<PlnxStore, String> {
+    PlnxStore::open_read_only(path)
+        .map_err(|e| plans_not_opened(path, "Could not open dive plans", &e))
 }
 
 /// Why the plan file at `path` was not opened, for the plan bar. A file whose
@@ -889,6 +895,9 @@ fn upgrade_plnx_rows(
         else {
             continue;
         };
+        if row.schema_version > DIVE_PLAN_SCHEMA_VERSION as i32 {
+            continue;
+        }
         let persisted: PersistedDivePlanSnapshot = match crate::models::disk_names::from_disk_str(
             &row.snapshot_json,
         ) {
@@ -995,7 +1004,7 @@ impl AppState {
         if probe_ownership(&ctx)? == Ownership::Foreign {
             return Ok(Vec::new());
         }
-        let store = open_store(&ctx.path)?;
+        let store = open_store_read_only(&ctx.path)?;
         let rows = store
             .list()
             .map_err(|e| format!("Could not read dive plans: {e}"))?;
@@ -1012,11 +1021,18 @@ impl AppState {
         if probe_ownership(&ctx)? == Ownership::Foreign {
             return Err("These dive plans belong to a different project.".to_string());
         }
-        let store = open_store(&ctx.path)?;
+        let store = open_store_read_only(&ctx.path)?;
         let row = store
             .get(id)
             .map_err(|e| format!("Could not read the dive plan: {e}"))?
             .ok_or_else(|| "That dive plan no longer exists.".to_string())?;
+        if row.schema_version > DIVE_PLAN_SCHEMA_VERSION as i32 {
+            return Err(format!(
+                "This dive plan was saved by a newer version of Stalagmight (plan format {}; this \
+                 version reads up to {}). Update Stalagmight to open it.",
+                row.schema_version, DIVE_PLAN_SCHEMA_VERSION
+            ));
+        }
         // The sidecar keeps the pre-rename names; see `disk_names`.
         let persisted: PersistedDivePlanSnapshot =
             crate::models::disk_names::from_disk_str(&row.snapshot_json)

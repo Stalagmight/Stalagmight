@@ -102,7 +102,63 @@ impl LoadError {
 
     /// Error when a file is not found.
     pub fn not_found(path: &str) -> Self {
-        Self::new("NOT_FOUND", format!("File not found: {path}"))
+        Self::new(
+            "NOT_FOUND",
+            format!("File not found: {}", clamp_quoted_error(path)),
+        )
+    }
+
+    pub fn too_large(reason: &str, path: &str) -> Self {
+        Self::with_details(
+            "TOO_LARGE",
+            format!(
+                "Stalagmight cannot open this project because {}.",
+                clamp_quoted_error(reason)
+            ),
+            path,
+        )
+    }
+
+    pub fn too_complex(reason: &str, path: &str) -> Self {
+        Self::with_details(
+            "TOO_COMPLEX",
+            format!(
+                "This project exceeds the limits of this version of Stalagmight. {}.",
+                clamp_quoted_error(reason)
+            ),
+            path,
+        )
+    }
+
+    pub fn unsupported_conventions(key: &str, found: &str, path: &str) -> Self {
+        Self::with_details(
+            "UNSUPPORTED_CONVENTIONS",
+            format!(
+                "Stalagmight cannot interpret the survey measurements safely. \
+                 This version does not support \"{}\" for \"{}\".",
+                clamp_quoted_error(found),
+                clamp_quoted_error(key)
+            ),
+            path,
+        )
+    }
+
+    pub fn timeout(path: &str) -> Self {
+        Self::with_details(
+            "TIMEOUT",
+            "Reading the project took too long. Try opening it again.",
+            path,
+        )
+    }
+
+    pub fn io(error: &std::io::Error, path: &str) -> Self {
+        use std::io::ErrorKind;
+        match error.kind() {
+            ErrorKind::NotFound => Self::not_found(path),
+            ErrorKind::PermissionDenied => Self::permission(error.to_string(), path),
+            ErrorKind::TimedOut => Self::timeout(path),
+            _ => Self::new("IO", clamp_quoted_error(&error.to_string())),
+        }
     }
 
     /// Internal error with a message.

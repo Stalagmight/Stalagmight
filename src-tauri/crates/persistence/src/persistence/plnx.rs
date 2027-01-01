@@ -62,11 +62,13 @@ pub struct PlnxMeta {
 /// A full dive plan row: metadata plus the opaque snapshot JSON.
 pub struct PlnxRow {
     pub meta: PlnxMeta,
+    pub schema_version: i32,
     pub snapshot_json: String,
 }
 
 pub struct PlnxStore {
     conn: Connection,
+    _copy: Option<PrivateCopy>,
 }
 
 impl PlnxStore {
@@ -90,17 +92,28 @@ impl PlnxStore {
         // Crash-safe in-place writes; ignore pragma failures (defaults are already safe).
         let _ = conn.pragma_update(None, "journal_mode", "DELETE");
         let _ = conn.pragma_update(None, "synchronous", "FULL");
-        let store = Self { conn };
+        let store = Self { conn, _copy: None };
         store.init_schema()?;
         store.set_user_version(PLNX_SCHEMA_VERSION)?;
         Ok(store)
+    }
+
+    /// Open an existing `.plnx` read-only (for listing/loading without creating or writing).
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let vetted = Vetted::open(path)?;
+        check_version(&vetted.conn, path)?;
+        check_table_definitions(&vetted.conn)?;
+        Ok(Self {
+            conn: vetted.conn,
+            _copy: vetted._copy,
+        })
     }
 
     #[cfg(test)]
     pub fn in_memory() -> Result<Self> {
         let conn =
             Connection::open_in_memory().context("Failed to create in-memory dive-plan db")?;
-        let store = Self { conn };
+        let store = Self { conn, _copy: None };
         store.init_schema()?;
         store.set_user_version(PLNX_SCHEMA_VERSION)?;
         Ok(store)
@@ -204,6 +217,14 @@ impl PlnxStore {
 
     /// All plans, newest activity first.
     pub fn list(&self) -> Result<Vec<PlnxMeta>> {
+        let has_table: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dive_plans')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_table {
+            return Ok(Vec::new());
+        }
         let mut stmt = self.conn.prepare(
             "SELECT id, name, created_at, updated_at
                FROM dive_plans ORDER BY updated_at DESC, id DESC",
@@ -223,8 +244,16 @@ impl PlnxStore {
 
     /// One plan's full row (with snapshot), or `None` if `id` is unknown.
     pub fn get(&self, id: i64) -> Result<Option<PlnxRow>> {
+        let has_table: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dive_plans')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_table {
+            return Ok(None);
+        }
         match self.conn.query_row(
-            "SELECT id, name, created_at, updated_at, snapshot_json
+            "SELECT id, name, created_at, updated_at, schema_version, snapshot_json
                FROM dive_plans WHERE id = ?1",
             [id],
             |r| {
@@ -235,7 +264,8 @@ impl PlnxStore {
                         created_at: r.get(2)?,
                         updated_at: r.get(3)?,
                     },
-                    snapshot_json: r.get(4)?,
+                    schema_version: r.get(4)?,
+                    snapshot_json: r.get(5)?,
                 })
             },
         ) {

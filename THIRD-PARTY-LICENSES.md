@@ -1,7 +1,7 @@
 # Third-party licenses
 
 Stalagmight's shipped binaries include the open-source packages listed below:
-657 Rust crates and 58 npm packages, plus the vendored data
+660 Rust crates and 58 npm packages, plus the vendored data
 listed at the end. Each distinct license text is reproduced verbatim, as those
 licenses require. Stalagmight itself is
 licensed AGPL-3.0-or-later; see [LICENSE](LICENSE).
@@ -11,12 +11,12 @@ from the dependency lockfiles - do not edit by hand. CI fails if this file is
 stale or hand-edited; regenerate after any dependency change.
 
 <!-- lockfile-hashes
-Cargo.lock=938dc22aecaff195905cf1dcdb967ed180be8e28a9a56958567eaba023ede39a
+Cargo.lock=82662e2c9963aa235fb710487d69acedbe1f293c0f5c914370aa95dcd8bc4ed7
 pnpm-lock.yaml=04df2d11646da385b782504f826dcb2a3e9e7d31952f5d59e52220f1666db4d8
 gen-third-party-licenses.mjs=de05dcca7ccbfed12082a2a0e3d1f9812b0c289f1ed08cccf481fb287e73eaab
 about.toml=c7bd02edf652dab73230740c94195d391bfe6e103f17f226c8e0c2e517df1c46
 vendored-data=bad1b327c327fe6282c67b53275285ab563b1f14e77e440f270d2b18153fe394
-bundle-body=1d0031e4dc36f3ebdf705cca685cce256175a19502f7443be53c41df79069229
+bundle-body=803811f20d2648faa6f220e4d3acf8ce702e5e2147ff394f9796376b76070b48
 -->
 
 ## npm packages
@@ -4132,6 +4132,34 @@ SOFTWARE.
 
 ### MIT License
 
+Applies to: `async-compression 0.4.54`, `compression-codecs 0.4.49`, `compression-core 0.4.34`
+
+````text
+The MIT License (MIT)
+
+Copyright (c) 2018 the rustasync developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+````
+
+### MIT License
+
 Applies to: `atk 0.18.2`, `atk-sys 0.18.2`, `cairo-rs 0.18.5`, `cairo-sys-rs 0.18.2`, `gdk 0.18.2`, `gdk-pixbuf 0.18.5`, `gdk-pixbuf-sys 0.18.0`, `gdk-sys 0.18.2`, `gdkwayland-sys 0.18.2`, `gdkx11 0.18.2`, `gdkx11-sys 0.18.2`, `gio 0.18.4`, `gio-sys 0.18.1`, `glib 0.18.5`, `glib-macros 0.18.5`, `glib-sys 0.18.1`, `gobject-sys 0.18.0`, `gtk 0.18.2`, `gtk-sys 0.18.2`, `gtk3-macros 0.18.2`, `pango 0.18.3`, `pango-sys 0.18.0`
 
 ````text
@@ -7187,6 +7215,7 @@ Copyright 2013-2014 RAD Game Tools and Valve Software
 Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
 Copyright (c) 2017 Frommi
 Copyright (c) 2017-2024 oyvindln
+
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

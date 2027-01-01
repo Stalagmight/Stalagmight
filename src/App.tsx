@@ -609,7 +609,8 @@ function App() {
             title={fileReadOnlyReason}
             data-testid="read-only-file-reason"
           >
-            {t('banners.readOnlyFile.reasonLabel')}: {fileReadOnlyReason}
+            {t('banners.readOnlyFile.reasonLabel')}:{' '}
+            {fileReadOnlyReason.replace(/^made with a newer Stalagmight; /, '')}
           </span>
         </div>
       )}

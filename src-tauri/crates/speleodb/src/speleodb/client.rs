@@ -30,34 +30,12 @@ fn upload_timeout(bytes: usize) -> Duration {
     TRANSFER_TIMEOUT + Duration::from_secs((bytes as u64).div_ceil(16 * 1024))
 }
 
-/// The slowest average rate a download may keep up once its grace
-/// ([`TRANSFER_TIMEOUT`]) has run, in bytes per second: 32 kbit/s, a quarter of
-/// the upload budget's rate. Generous on purpose - a download only has a read
-/// timeout otherwise, so a server trickling a byte now and then held the transfer
-/// (and, through the quit-after-work wait, the app's exit) for ever.
-const DOWNLOAD_MIN_RATE: u64 = 4 * 1024;
-
-/// The longest any download may run, whatever it has received: the deadline of
-/// the largest file a SpeleoDB server may hold ([`LARGEST_STORED_BYTES`]) at
-/// [`DOWNLOAD_MIN_RATE`], 120 + 6,020 s (about 1 h 42 min). Without it the
-/// per-byte deadline alone let a server trickling just above the minimum rate
-/// hold a download - and the app's exit waiting for it - for some 36 hours
-/// within the native size limit. Derived rather than picked: every project a
-/// server can have stored still downloads at the minimum rate, so only a server
-/// sending more than it could have stored, or slower than the minimum, is cut.
-const DOWNLOAD_CEILING: Duration = Duration::from_secs(
-    TRANSFER_TIMEOUT.as_secs() + LARGEST_STORED_BYTES.div_ceil(DOWNLOAD_MIN_RATE),
-);
-
-/// How long a download may have run once it has received `bytes`: `grace` plus
-/// `bytes` at `min_rate`, the shape of [`upload_timeout`], and never more than
-/// `ceiling` ([`DOWNLOAD_CEILING`]). The SDK's stream does not expose the reply's
-/// `Content-Length`, so the size is what has arrived so far: a download of N
-/// bytes must end within `grace + N / min_rate` of its start, and none outlasts
-/// the ceiling.
-fn download_deadline(grace: Duration, min_rate: u64, ceiling: Duration, bytes: u64) -> Duration {
-    (grace + Duration::from_millis(bytes.saturating_mul(1000) / min_rate.max(1))).min(ceiling)
-}
+/// Fixed total wall-clock budget for a native project download.
+///
+/// The SDK stream does not expose compressed wire length, so this deadline is
+/// intentionally non-inflating: decompressed bytes received never extend it,
+/// preventing a trickling server or gzip bomb from keeping a transfer open.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const JSON_LIMIT: usize = 10 * 1024 * 1024;
 /// The largest native project file (`.stalx`) a download accepts, in bytes.
 /// Public so a local read of a `.stalx` (adding one into the open project) can
@@ -83,8 +61,7 @@ pub const SERVER_UPLOAD_LIMIT_BYTES: u64 = 5 * 1024 * 1024;
 /// from before e094fd501 accepted in one upload. Its check compared the upload
 /// against `DJANGO_UPLOAD_TOTAL_FILES_LIMIT * 1024 * 1204`: the maximum file COUNT
 /// (20) rather than a size, and `1204` a typo for `1024`, so 20 * 1024 * 1204 =
-/// 24,657,920 bytes (about 23.5 MiB). Projects that large may still be stored, so
-/// downloads are budgeted for them ([`DOWNLOAD_CEILING`]).
+/// 24,657,920 bytes (about 23.5 MiB).
 pub const LARGEST_STORED_BYTES: u64 = 24_657_920;
 
 #[derive(Clone, Copy)]
@@ -93,11 +70,8 @@ struct Settings {
     retries: u32,
     native_limit: u64,
     upload_limit: u64,
-    /// A download's total deadline ([`download_deadline`]): its grace, the
-    /// minimum average rate after it, and the absolute ceiling.
-    download_grace: Duration,
-    download_min_rate: u64,
-    download_ceiling: Duration,
+    /// Fixed total download deadline ([`DOWNLOAD_TIMEOUT`]).
+    download_timeout: Duration,
     /// The total time the collaborator NAME lookups of one listing may take
     /// (`collaborators`): a suggestion is not worth a long wait.
     lookup_budget: Duration,
@@ -109,9 +83,7 @@ impl Default for Settings {
             retries: 2,
             native_limit: NATIVE_LIMIT,
             upload_limit: SERVER_UPLOAD_LIMIT_BYTES,
-            download_grace: TRANSFER_TIMEOUT,
-            download_min_rate: DOWNLOAD_MIN_RATE,
-            download_ceiling: DOWNLOAD_CEILING,
+            download_timeout: DOWNLOAD_TIMEOUT,
             lookup_budget: collaborators::LOOKUP_BUDGET,
         }
     }
@@ -277,18 +249,11 @@ impl SdkClient {
     }
 
     fn download(&self, id: &str, revision: Option<&str>) -> Result<NativeFile, SpeleoDbError> {
+        // Share one total transfer deadline across retries so a trickling
+        // server cannot reset the budget on each attempt.
+        let total_deadline = Instant::now() + self.settings.download_timeout;
         self.call(Endpoint::DownloadStalx, true, || async {
-            // The total deadline, on top of the read timeout: see `download_deadline`.
-            let started = tokio::time::Instant::now();
-            let deadline = |received: u64| {
-                started
-                    + download_deadline(
-                        self.settings.download_grace,
-                        self.settings.download_min_rate,
-                        self.settings.download_ceiling,
-                        received,
-                    )
-            };
+            let deadline = tokio::time::Instant::from_std(total_deadline);
             let file = NativeFile::new()?;
             let mut output = tokio::fs::File::create(file.path())
                 .await
@@ -321,12 +286,12 @@ impl SdkClient {
                 };
                 Ok::<_, SpeleoDbError>(chunks)
             };
-            let mut stream = tokio::time::timeout_at(deadline(0), request)
+            let mut stream = tokio::time::timeout_at(deadline, request)
                 .await
                 .map_err(|_| download_too_slow())??;
             let mut received = 0_u64;
             loop {
-                let Some(chunk) = tokio::time::timeout_at(deadline(received), stream.next())
+                let Some(chunk) = tokio::time::timeout_at(deadline, stream.next())
                     .await
                     .map_err(|_| download_too_slow())?
                 else {
@@ -367,7 +332,7 @@ fn unreachable_result<T>() -> Result<T, SpeleoDbError> {
 fn io_error(error: std::io::Error) -> SpeleoDbError {
     SpeleoDbError::Io(error.to_string())
 }
-/// A download that ran past its total deadline ([`download_deadline`]): a
+/// A download that ran past its total deadline ([`DOWNLOAD_TIMEOUT`]): a
 /// timeout, like the read timeout that a trickling server stays inside.
 fn download_too_slow() -> SpeleoDbError {
     SpeleoDbError::Transport {
@@ -510,8 +475,15 @@ fn never_connected(error: &reqwest::Error) -> bool {
     error.is_connect() || error.is_dns()
 }
 fn network_error(error: reqwest::Error) -> SpeleoDbError {
+    let cause = transport_cause(&error);
+    if error.is_decode() && cause == TransportCause::Unknown {
+        return SpeleoDbError::Parse(format!(
+            "could not decode SpeleoDB response: {}",
+            bounded(&error.without_url().to_string())
+        ));
+    }
     SpeleoDbError::Transport {
-        cause: transport_cause(&error),
+        cause,
         nothing_sent: never_connected(&error),
         detail: error.without_url().to_string(),
     }
@@ -674,14 +646,22 @@ fn api_error<E: std::fmt::Debug>(error: ApiOpError<E>) -> SpeleoDbError {
 /// body of every status the same way, so its cut body stays `Dropped`.
 fn download_head_error<E: std::fmt::Debug>(error: ApiOpError<E>) -> SpeleoDbError {
     match error {
-        ApiOpError::Transport(HttpError::Network(error)) => SpeleoDbError::Transport {
-            cause: TransportCause::Unknown,
-            nothing_sent: false,
-            detail: format!(
-                "the reply to the download was not a 200 and was cut short: {}",
-                error.without_url()
-            ),
-        },
+        ApiOpError::Transport(HttpError::Network(error)) => {
+            if error.is_decode() && transport_cause(&error) == TransportCause::Unknown {
+                return SpeleoDbError::Parse(format!(
+                    "could not decode SpeleoDB response: {}",
+                    bounded(&error.without_url().to_string())
+                ));
+            }
+            SpeleoDbError::Transport {
+                cause: TransportCause::Unknown,
+                nothing_sent: false,
+                detail: format!(
+                    "the reply to the download was not a 200 and was cut short: {}",
+                    error.without_url()
+                ),
+            }
+        }
         other => api_error(other),
     }
 }

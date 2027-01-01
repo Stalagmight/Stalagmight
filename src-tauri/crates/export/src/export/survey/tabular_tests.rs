@@ -202,20 +202,20 @@ fn json_records_name_stations_through_the_chain_and_are_deterministic() {
     project.line_mut(north).unwrap().shots[1].credit = Some(std::sync::Arc::new(credit));
     let at = Utc.with_ymd_and_hms(2026, 11, 20, 12, 0, 0).unwrap();
 
-    let export = json_export(&project, at);
-    let main = &export.lines[0];
-    assert_eq!(main.section.as_deref(), Some("East"));
-    assert_eq!(main.shots[1].to, "Hub");
-    assert_eq!(main.shots[1].to_id, Some(t[2]));
-    let branch = &export.lines[1];
-    assert_eq!(branch.shots[0].from, "Hub");
-    assert_eq!(branch.shots[0].from_id, Some(t[2]));
-    assert_eq!(branch.surveyor.as_deref(), Some("Ana"));
-    assert_eq!(branch.surveyors, vec!["Ana".to_string()]);
-    assert_eq!(branch.explorers, vec!["Ben".to_string()]);
-    assert_eq!(branch.date.as_deref(), Some("2024-05-06"));
-    assert_eq!(branch.shots[1].surveyors, vec!["Ana".to_string()]);
-    assert!(main.shots[0].lrud.is_some());
+    let export = serde_json::to_value(json_export(&project, at)).unwrap();
+    let main = &export["lines"][0];
+    assert_eq!(main["section"], "East");
+    assert_eq!(main["shots"][1]["to"], "Hub");
+    assert_eq!(main["shots"][1]["to_id"], t[2]);
+    let branch = &export["lines"][1];
+    assert_eq!(branch["shots"][0]["from"], "Hub");
+    assert_eq!(branch["shots"][0]["from_id"], t[2]);
+    assert_eq!(branch["surveyor"], "Ana");
+    assert_eq!(branch["surveyors"][0], "Ana");
+    assert_eq!(branch["explorers"][0], "Ben");
+    assert_eq!(branch["date"], "2024-05-06");
+    assert_eq!(branch["shots"][1]["surveyors"][0], "Ana");
+    assert!(main["shots"][0]["lrud"].is_array());
 
     let mut one = Vec::new();
     let mut two = Vec::new();
