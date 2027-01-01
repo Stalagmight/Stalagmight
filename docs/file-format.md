@@ -1,5 +1,9 @@
 # The `.stalx` file format, version 2
 
+> [!NOTE]
+> This specification describes **Stalagmight 0.6.0**, a future version ahead of
+> the current Stalagmight release. Details may still change before 0.6.0 ships.
+
 This is the public specification of the Stalagmight project file, version 2:
 canonical, line-oriented JSON. It is written for anyone who reads or writes
 these files outside Stalagmight (SpeleoDB's Python reader, scripts, other
@@ -603,11 +607,11 @@ invariant normally leads to a refusal with a repair offer (section 12).
 If an unknown required feature could relax the invariant, Stalagmight
 reports a newer version and offers no repair (section 3).
 
-1. Ids are unique: station ids, line ids, shot uuids (project-wide), closure
-   ids, Section ids. Archived station ids are not live station ids and appear
-   once. Station ids (live and archived), Section ids and line ids are in
-   `[0, 2^31)`. Closure ids are in `[0, 2^53 - 1)`. Stalagmight also checks
-   its own session limits (section 11).
+1. Ids are unique: station ids, line ids, shot uuids (project-wide, 1 to 128
+   characters), closure ids, Section ids. Archived station ids are not live
+   station ids and appear once. Station ids (live and archived), Section ids
+   and line ids are in `[0, 2^31)`. Closure ids are in `[0, 2^53 - 1)`.
+   Stalagmight also checks its own session limits (section 11).
 2. Every reference resolves: a line's `start`, a shot's `to`, every datum,
    placement and closure station, every `via` line and every line an
    archived station names (which must pass through that station, named by
@@ -643,13 +647,13 @@ reports a newer version and offers no repair (section 3).
     within bounds that keep every derived position finite: a shot's length,
     `depth_in`, `depth_out`, `left`, `right`, `up` and `down` at most
     1,000,000 m in magnitude, and a placement's `x` and `y`, a datum's
-    `correction` and a hand move at most 100,000,000 m. Angles, temperatures
-    and thresholds need only be finite. Every `sigma_scale` must be greater
-    than `0.0`. WGS84 latitude is in `[-90, 90]` and longitude in
-    `[-180, 180]`, with `abs(depth) <= 11000.0` m for a datum. Section
-    `color` must match `#rgb` or `#rrggbb`. Use a canonical hyphenated UUID
-    for `project.id` when present. Stalagmight accepts any id string of
-    1 to 128 characters and preserves it without checking UUID syntax.
+    `correction` and a hand move at most 100,000,000 m. Angles, temperatures,
+    thresholds, `datum.accuracy` and `settings.surface_elevation` need only be
+    finite. Every `sigma_scale` must be greater than `0.0`. WGS84 latitude is
+    in `[-90, 90]` and longitude in `[-180, 180]`, with `abs(depth) <= 11000.0` m
+    for a datum. Section `color` must match `#rgb` or `#rrggbb`. Use a canonical
+    hyphenated UUID for `project.id` when present. Stalagmight accepts any id
+    string of 1 to 128 characters and preserves it without checking UUID syntax.
 11. A station on a line has at least one native line (5.8): its archived
     stations never name every line through it.
 12. A station is the archived end of at most one closure, and following
@@ -706,8 +710,9 @@ always gives the same bytes and an edit changes few lines:
   opening bracket, between records, before the closing bracket). The file
   ends with `"end":true}` and a newline.
 - Stations in ascending id order, hand moves by station id and ignored
-  warnings by shot and code. Sort and deduplicate `requires` and each
-  `imports` array. Put each hash on its own line (5.14).
+  warnings by shot and code. Sort and deduplicate `requires`; sort each
+  `imports` array (Stalagmight deduplicates when tracking imports, 5.14). Put
+  each hash on its own line (5.14).
 - Write `credits` in first-appearance order (5.9). The most frequent
   credit on a line becomes its header default, counting absence as a value
   and breaking ties by first occurrence. Omit the header key if absence
@@ -912,7 +917,10 @@ def read_stalx(path):
             raise ValueError(f"expected an array for {key}")
         return items
 
-    check_azimuth(doc.get("settings", {}))
+    settings = doc.get("settings", {})
+    if not isinstance(settings, dict):
+        raise ValueError("expected an object for settings")
+    check_azimuth(settings)
     record(doc.get("imports", {}), "files lines")
     counters = record(doc.get("counters", {}), "station line closure section")
     for key in counters.keys() & {"station", "line", "closure", "section"}:
@@ -1064,7 +1072,7 @@ counts while parsing. Limits apply separately unless marked as combined.
 | 2,000,000 | Shots, ignored warnings, import hashes (files and lines combined), credited people, credit dictionary entries |
 | 100,000 | Line headers, placements, Sections |
 | 50,000 | Closures |
-| 10,100 | Members of a top-level or small record object |
+| 10,100 | Members of the top-level object or a nested metadata object; unknown keys on a streamed record object |
 | 10,000 | Preserved Tier 2 keys and members plus `requires` names, combined |
 
 Tier 1 unknown keys count against their object limit only. Preserved
@@ -1150,21 +1158,28 @@ For context; nothing here changes the format. The app's side is
   describes the `base` revision, not the file, and it is bound to that revision
   id. It is recorded only for bytes known to be that revision's (an install of
   that very revision, never a Restore of an older one over a newer base), and it
-  counts only while `last_edit` equals `local.speleodb.base_survey_edit`: a writer
-  that keeps the digest sets both to the same time with every edit it records,
+  counts to clear `unpushed` only while `last_edit` is present and equals
+  `local.speleodb.base_survey_edit` (before any edit has been recorded after an
+  install, both keys are absent): a writer that keeps the digest sets both to
+  the same time with every edit it records,
   as long as they were equal before the edit (else it removes the digest). A
   writer that does not compute the digest leaves both keys as they are; an edit
   it records moves `last_edit` alone, so the digest stops counting from there
   (that writer may also have uploaded, which the digest cannot know of). A writer
   that uploads without computing it should remove both.
 - **Local-only rewrites.** Changes to the link, sync state or history can
-  rewrite `speleodb`, `local` and `history` while copying the survey values
-  byte for byte, even on a read-only file. Unloaded history is copied intact.
-  Unknown keys of `local` survive as described in section 7. Renaming a project
-  from its Recent Projects card rewrites `project.name` and `summary.name`
-  the same way.
-- **A legacy (SQLite) file** is converted in memory when opened; its first save
-  writes version 2 over it. Before that write the original is made whole (a hot
+  rewrite `speleodb`, `local`, `summary.speleodb` and `history` while copying
+  the survey values byte for byte, even on a read-only file. Unloaded history is
+  copied intact. Unknown keys of `local` survive as described in section 7.
+  Renaming a project from its Recent Projects card rewrites `project.name` and
+  `summary.name` with the same byte-exact survey copy, but refuses files with
+  unknown `requires` features, open read-only files and closed legacy SQLite
+  files.
+- **A legacy (SQLite) file** is converted in memory when opened and held
+  read-only until the user accepts upgrading to version 2 (SpeleoDB-linked
+  legacy files also wait until the server advertises version 2 support); the
+  first save after accepting writes version 2 over it. Before that write the
+  original is made whole (a hot
   `-journal` an old build left is rolled back into it, a `-wal` checkpointed,
   as SQLite's own open would), every `-journal`, `-wal` or `-shm` beside it is
   removed, so no older build can roll a stale journal into the JSON file, and

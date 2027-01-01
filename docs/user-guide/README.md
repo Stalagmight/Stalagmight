@@ -12,6 +12,9 @@ User documentation for Stalagmight, published to `https://stalagmight.com/docs/`
 - [Inclination and north reference](concepts/inclination-and-north-reference.md)
 - [Workspace modes and read-only states](concepts/workspace-modes-and-read-only.md)
 
+**Technical**
+- [The .stalx version 2 format](technical/stalx-v2.md)
+
 ## Writing style: Concept-Led Article
 
 Every article in this guide is written for cave divers and underwater cave
@@ -26,7 +29,9 @@ background.
   matters instead of repeating rules on every page.
 - **Plain domain language:** Use survey and diving terms (station, shot, zero
   datum, misclosure, turn pressure, stage drop) and exact **bold UI labels**
-  from the app. Avoid internal engineering terms (IPC, SQLite, mutex, UUID).
+  from the app. Avoid internal engineering terms (IPC, SQLite, mutex, UUID) in
+  `concepts/` pages; `technical/` pages may use format and persistence terms
+  when documenting file formats and interoperability.
 - **Be direct about limits:** State plainly when a feature is read-only, when
   an export drops precision, or what a calculation does not model.
 - **No keyboard shortcuts for now:** Keep articles focused on menus, panels
@@ -84,7 +89,10 @@ to <https://stalagmight.com/docs/> within six hours of reaching `master`.
   (shows a "Coming in 0.6.0" notice until released), `aliases` (old `/docs/.../`
   URLs redirected to this page after a rename or consolidation), `draft: true`
   (keeps a page off the site), `feature` (links from a home-page feature:
-  `mnemo`, `editing`, `speleodb`, `planning`, `import-export`, `open-source`).
+  `mnemo`, `editing`, `speleodb`, `planning`, `import-export`, `open-source`),
+  and `layout: file-walkthrough` with `walkthrough:` metadata (enables the
+  pinned side-by-side file walkthrough layout on the website while remaining
+  valid standalone Markdown on GitHub).
 - The website automatically builds backlinks (**Linked from**) from relative
   Markdown links, checks every link and anchor at build time, generates
   `TechArticle` and `BreadcrumbList` JSON-LD, indexes pages with Pagefind, and

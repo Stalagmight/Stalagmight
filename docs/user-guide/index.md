@@ -5,6 +5,10 @@ description: "Core concepts behind Stalagmight: how underwater cave surveys are 
 
 # Stalagmight user guide
 
+> [!NOTE]
+> This documentation covers **Stalagmight 0.6.0**, a future version ahead of
+> the current Stalagmight release.
+
 Core concepts and rules behind Stalagmight's cave survey model, map views,
 validation, loop closures, dive planning and SpeleoDB collaboration.
 
@@ -31,3 +35,10 @@ validation, loop closures, dive planning and SpeleoDB collaboration.
   read-only.
 
 Browse the full [Concepts index](concepts/index.md).
+
+## Technical
+
+- [The .stalx version 2 format](technical/stalx-v2.md): canonical line-oriented
+  JSON layout, header framing, design decisions, and measured performance.
+
+Browse the full [Technical index](technical/index.md).
