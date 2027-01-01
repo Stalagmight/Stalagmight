@@ -93,6 +93,7 @@ fn a_schema_the_check_cannot_read_is_not_trusted() {
 
     assert!(Database::open_for_recovery(&path).is_err());
     assert!(Database::attempt_repair(&path).is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 /// Damage in the data leaves the schema readable: the salvage still returns what

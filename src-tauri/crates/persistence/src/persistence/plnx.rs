@@ -61,10 +61,15 @@ impl PlnxStore {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).context("Failed to open dive-plan file")?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        // Before the stamp below would rewrite a newer file's version to this
-        // build's.
+        // Harden before any schema/pragma read; preserve newer-version diagnosis
+        // if an unfamiliar future schema object tripped the guard.
+        if let Err(error) = check_untrusted_schema(&conn) {
+            if error.is::<RefusedSchemaObject>() {
+                check_file_not_newer(&conn)?;
+            }
+            return Err(error);
+        }
         check_file_not_newer(&conn)?;
-        check_untrusted_schema(&conn)?;
         // Crash-safe in-place writes; ignore pragma failures (defaults are already safe).
         let _ = conn.pragma_update(None, "journal_mode", "DELETE");
         let _ = conn.pragma_update(None, "synchronous", "FULL");
@@ -234,24 +239,31 @@ impl PlnxStore {
         if !self.has_plans_table()? {
             return Ok(None);
         }
-        self.check_plan_not_newer(id)?;
         match self.conn.query_row(
-            "SELECT id, name, created_at, updated_at, snapshot_json
+            "SELECT id, name, created_at, updated_at, schema_version, snapshot_json
                FROM dive_plans WHERE id = ?1",
             [id],
             |r| {
-                Ok(PlnxRow {
-                    meta: PlnxMeta {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        created_at: r.get(2)?,
-                        updated_at: r.get(3)?,
+                Ok((
+                    r.get::<_, i32>(4)?,
+                    PlnxRow {
+                        meta: PlnxMeta {
+                            id: r.get(0)?,
+                            name: r.get(1)?,
+                            created_at: r.get(2)?,
+                            updated_at: r.get(3)?,
+                        },
+                        snapshot_json: r.get(5)?,
                     },
-                    snapshot_json: r.get(4)?,
-                })
+                ))
             },
         ) {
-            Ok(row) => Ok(Some(row)),
+            Ok((found, _)) if found > PLAN_SCHEMA_VERSION => Err(anyhow::Error::new(NewerSchema {
+                file: file_name_of(&self.conn),
+                found,
+                supported: PLAN_SCHEMA_VERSION,
+            })),
+            Ok((_, row)) => Ok(Some(row)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }

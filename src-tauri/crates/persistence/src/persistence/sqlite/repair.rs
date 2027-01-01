@@ -4,7 +4,7 @@ use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 
 use super::newer_schema::SQLITE_HEADER;
-use super::{BackupInfo, Database, RefusedSchemaObject, SalvagedData, SalvagedSection};
+use super::{BackupInfo, Database, SalvagedData, SalvagedSection};
 
 impl Database {
     /// Write a self-contained snapshot of an on-disk `.stalx` to `dest` using
@@ -709,8 +709,18 @@ fn refuse_hostile_schema_at(path: &Path) -> Result<()> {
         return Ok(());
     };
     match schema_is_readable(&conn) {
-        Err(error) if error.is::<RefusedSchemaObject>() => Err(error),
-        _ => Ok(()),
+        Ok(_) => Ok(()),
+        // A hot rollback journal needs RW access before the schema can be read.
+        Err(error)
+            if error
+                .chain()
+                .filter_map(|cause| cause.downcast_ref::<rusqlite::Error>())
+                .filter_map(rusqlite::Error::sqlite_error_code)
+                .any(|code| matches!(code, rusqlite::ErrorCode::ReadOnly)) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
 }
 

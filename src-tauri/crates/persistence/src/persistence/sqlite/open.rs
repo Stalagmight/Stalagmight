@@ -226,7 +226,7 @@ impl Database {
     pub fn check_schema_at(path: &Path) -> Result<()> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("open {} to check its schema", path.display()))?;
-        super::check_schema(&conn)
+        super::check_untrusted_schema(&conn)
     }
 
     /// Refuse the file at `path` with [`super::NewerSchema`] if a newer schema
@@ -248,7 +248,7 @@ impl Database {
         else {
             return Ok(());
         };
-        if super::check_schema(&conn).is_err() {
+        if super::check_untrusted_schema(&conn).is_err() {
             return Ok(());
         }
         super::newer_schema::check_not_newer(&conn)
@@ -303,10 +303,10 @@ impl Database {
         if !path.exists() {
             anyhow::bail!("File does not exist: {}", path.display());
         }
-        super::newer_schema::check_not_json(path)?;
+        super::newer_schema::check_header_not_newer(path)?;
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("Failed to open database read-write for metadata")?;
-        super::check_schema(&conn)?;
+        super::check_untrusted_schema(&conn)?;
         Ok(Self { conn })
     }
 

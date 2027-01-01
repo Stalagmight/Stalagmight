@@ -602,6 +602,45 @@ impl AppState {
             }
         }
 
+        // Whether this save replaces the project's own file (the copy holding
+        // carried-over ignored warnings and SpeleoDB link).
+        let replaces_own_file = is_implicit_save
+            || project
+                .file_path
+                .as_ref()
+                .is_some_and(|own| same_file(own, &save_path));
+
+        // If a saved project lost its open database handle (e.g. a prior reopen
+        // failed), reconnect before overwriting its own file so carry-over rows
+        // (ignored warnings, SpeleoDB link) are never silently dropped.
+        if replaces_own_file && !self.initial_save_deferred() {
+            let need_reconnect = self
+                .database
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none();
+            if need_reconnect {
+                if let Some(own) = project.file_path.as_deref().filter(|p| p.exists()) {
+                    match Database::open_existing(own) {
+                        Ok(reopened) => {
+                            let mut db_guard =
+                                self.database.lock().unwrap_or_else(|e| e.into_inner());
+                            *db_guard = Some(reopened);
+                        }
+                        Err(e) => {
+                            return CommandResult::failure(format!(
+                                "{}: Can't save: the project's file could not be reopened to read \
+                                 its link and ignored warnings ({}). Use Save As to save a copy \
+                                 elsewhere. Nothing was written - the file on disk is unchanged.",
+                                crate::core::loading::SAVE_WOULD_LOSE_DATA_CODE,
+                                crate::core::loading::clamp_quoted_error(&e.to_string()),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
         // Create a temporary file path in the same directory (for atomic rename)
         let temp_path = save_path.with_extension("stalx.tmp");
         tracing::info!(
@@ -843,12 +882,13 @@ impl AppState {
 
         // [Track B] (#191, D-B13c) The SpeleoDB hand-off link (speleo_link) lives
         // in its own table, not the Project model, so save_project() won't carry
-        // it. Refuse the save if the link cannot be read: "cannot tell" is not "not linked".
+        // it. Refuse overwriting the project's own file if the link cannot be read;
+        // Save As to a different path is allowed as an unlinked rescue copy.
         let speleo_link = {
             let db_guard = self.database.lock().unwrap_or_else(|e| e.into_inner());
             match db_guard.as_ref().map(|db| db.load_speleo_link()) {
                 Some(Ok(link)) => link,
-                Some(Err(e)) => {
+                Some(Err(e)) if replaces_own_file => {
                     tracing::error!(
                         error = %e,
                         purpose = "carry SpeleoDB hand-off link across save",
@@ -856,10 +896,19 @@ impl AppState {
                     );
                     return CommandResult::failure(format!(
                         "{}: Can't save: whether this project is linked to SpeleoDB could not be \
-                         read ({}). Nothing was written - the file on disk is unchanged.",
+                         read ({}). Use Save As to save an unlinked copy elsewhere. Nothing was \
+                         written - the file on disk is unchanged.",
                         crate::core::loading::SAVE_WOULD_LOSE_DATA_CODE,
                         crate::core::loading::clamp_quoted_error(&e.to_string()),
                     ));
+                }
+                Some(Err(e)) => {
+                    tracing::warn!(
+                        error = %e,
+                        purpose = "allow Save As rescue when original link row is unreadable",
+                        "Saving unlinked copy to a different destination"
+                    );
+                    None
                 }
                 None => None,
             }

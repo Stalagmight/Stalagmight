@@ -99,6 +99,9 @@ impl AppState {
         generation: u64,
     ) -> Result<HashMap<String, String>, SpeleoDbError> {
         if policy == LocalEditsPolicy::Protect {
+            if dest.exists() {
+                Database::check_not_newer_at(dest).map_err(SpeleoDbError::NewerSchema)?;
+            }
             self.guard_local_edits(project_id, dest)?;
         }
         let staged = stage_download(source, dest, undo, sync_staged_file)?;
