@@ -1,6 +1,7 @@
 ---
 title: Stalagmight user guide
 description: "Core concepts behind Stalagmight: how underwater cave surveys are modelled, placed, adjusted, validated, shared through SpeleoDB and planned for gas reach."
+since: 0.6.0
 ---
 
 # Stalagmight user guide
