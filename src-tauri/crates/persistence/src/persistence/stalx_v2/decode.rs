@@ -621,12 +621,12 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                     }
                     "stations" => {
                         // Stream directly on the first pass with a bounded summary hint.
-                        const MAX_STATIONS_HINT: usize = 1_048_576;
+                        const MAX_UPFRONT_RESERVE: usize = 16_384;
                         let reserve = st
                             .stations_hint
                             .min(st.options.limits.stations)
-                            .min(whole.len() / 6)
-                            .min(MAX_STATIONS_HINT);
+                            .min(whole.len() / 10)
+                            .min(MAX_UPFRONT_RESERVE);
                         st.stations.reserve(reserve);
                         st.ctx.loc = Loc::Member("stations");
                         st.ctx.field = "";
@@ -652,12 +652,12 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                     }
                     "lines" => {
                         // Stream directly on the first pass with a bounded summary hint.
-                        const MAX_LINES_HINT: usize = 100_000;
+                        const MAX_UPFRONT_RESERVE: usize = 16_384;
                         let reserve = st
                             .lines_hint
                             .min(st.options.limits.lines)
-                            .min(whole.len() / 16)
-                            .min(MAX_LINES_HINT);
+                            .min(whole.len() / 48)
+                            .min(MAX_UPFRONT_RESERVE);
                         st.lines.reserve(reserve);
                         st.ctx.loc = Loc::Member("lines");
                         st.ctx.field = "";

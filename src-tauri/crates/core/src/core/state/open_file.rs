@@ -1060,38 +1060,96 @@ pub(super) fn local_persist_writes() -> usize {
 )]
 mod tests {
     use super::*;
-    use crate::models::survey::Project;
-    use crate::persistence::stalx_v2::{encode_validated_with_layout, Mode, ValidatedProject};
+    use crate::models::survey::{LineMeta, Project, StartAt};
+    use crate::models::ShotData;
+    use crate::persistence::stalx_v2::{
+        encode_validated_with_layout, Mode, RawJson, ValidatedProject,
+    };
 
     #[test]
     fn narrow_local_rewrite_snapshot_skips_ignored_warnings_and_is_byte_identical() {
-        let project = Project::new("Narrow", None);
+        let mut project = Project::new("Narrow", None);
+        let line_id = project
+            .add_line(
+                LineMeta::default(),
+                StartAt::New,
+                vec![ShotData {
+                    azimuth_in: 90.0,
+                    azimuth_out: 90.0,
+                    length: 5.0,
+                    depth_in: 10.0,
+                    depth_out: 10.5,
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        let start = project.lines()[0].start;
+        project.set_placement(start, 0.0, 0.0).unwrap();
+        let live_shot = project.line(line_id).unwrap().shots[0].uuid.clone();
+
         let mut extras = Extras::default();
-        extras.ignored_warnings = (0..50)
-            .map(|i| IgnoredWarning {
+        extras.generator = "stalagmight 0.7.0".to_string();
+        extras.speleodb = Some(SpeleoDbLink {
+            undo_mode_raw: None,
+            endpoint: "https://example.invalid".to_string(),
+            project_id: "11111111-2222-4333-8444-555555555555".to_string(),
+            project_name: "Narrow".to_string(),
+            undo_mode: Some(UndoMode::Full),
+        });
+        extras.preserved.speleodb.push((
+            "x_link_ext".to_string(),
+            RawJson::parse(r#"{"v":1}"#).unwrap(),
+        ));
+        extras
+            .local
+            .preserved
+            .push(("x_local_ext".to_string(), RawJson::parse("42").unwrap()));
+        extras.local.keep_legacy_display = true;
+        extras
+            .local
+            .display
+            .insert("showGrid".to_string(), "true".to_string());
+        extras.ignored_warnings.push(IgnoredWarning {
+            shot: live_shot,
+            code: "SHORT_SHOT".to_string(),
+            at: Utc::now(),
+            comment: Some("live warning".to_string()),
+        });
+        extras
+            .ignored_warnings
+            .extend((0..50).map(|i| IgnoredWarning {
                 shot: format!("shot-{i}"),
                 code: "SHORT_SHOT".to_string(),
                 at: Utc::now(),
                 comment: Some("keep out of local clone".to_string()),
-            })
-            .collect();
+            }));
         let validated = ValidatedProject::validate(&project).unwrap();
         let (bytes, _, layout) =
             encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap();
         let cached = CachedV2::from_encoded(Arc::new(bytes), layout);
 
         let mut file = FileState {
-            extras: extras.clone(),
+            extras,
             ..FileState::default()
         };
+        file.extras.read_only = Some(ReadOnly {
+            unknown_features: vec!["x-future".to_string()],
+            unknown_content: vec!["x_local_ext".to_string()],
+            unknown_content_total: 1,
+        });
         file.extras.local.speleodb.unpushed_edits = true;
+        file.display_needs_seed = false;
 
         let narrow = local_rewrite_extras(&file);
         assert!(narrow.ignored_warnings.is_empty());
         assert!(narrow.generator.is_empty());
+        assert!(narrow.read_only.is_some());
+
+        let mut full = file.extras.clone();
+        full.local.keep_legacy_display = file.display_needs_seed;
         assert_eq!(
             cached.with_local(&narrow, true).unwrap().to_bytes(),
-            cached.with_local(&file.extras, true).unwrap().to_bytes()
+            cached.with_local(&full, true).unwrap().to_bytes()
         );
     }
 }

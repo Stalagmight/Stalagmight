@@ -934,40 +934,18 @@ fn downloads_allow_healthy_progress_beyond_the_idle_budget_but_reject_stalls() {
 }
 
 #[test]
-fn download_deadline_scales_with_the_size_and_is_bounded_by_the_native_limit() {
-    let grace = TRANSFER_TIMEOUT;
-    let deadline = |bytes| download_deadline(grace, DOWNLOAD_MIN_RATE, DOWNLOAD_CEILING, bytes);
-    assert_eq!(deadline(0), grace);
-    assert_eq!(deadline(4 * 1024), grace + Duration::from_secs(1));
-    assert_eq!(
-        deadline(20 * 1024 * 1024),
-        grace + Duration::from_secs(5120)
-    );
-    // Generous: a quarter of the upload budget's rate, so never shorter than it.
-    assert!(deadline(20 * 1024 * 1024) >= upload_timeout(20 * 1024 * 1024));
-    // Every file a SpeleoDB server may hold (an older one took up to about
-    // 23.5 MiB) still fits at the minimum rate...
-    assert_eq!(
-        deadline(LARGEST_STORED_BYTES),
-        grace + Duration::from_secs(LARGEST_STORED_BYTES / DOWNLOAD_MIN_RATE)
-    );
-    assert!(deadline(LARGEST_STORED_BYTES) <= DOWNLOAD_CEILING);
+fn download_timeout_is_bounded_and_non_inflating() {
     const { assert!(SERVER_UPLOAD_LIMIT_BYTES < LARGEST_STORED_BYTES) };
-    // ...while the most a download may receive (the native limit, about 36 h at
-    // the minimum rate) is cut at the ceiling, Content-Length or not.
-    assert_eq!(deadline(NATIVE_LIMIT), DOWNLOAD_CEILING);
     assert!(
-        DOWNLOAD_CEILING < Duration::from_hours(2),
-        "{DOWNLOAD_CEILING:?}"
+        DOWNLOAD_TIMEOUT >= TRANSFER_TIMEOUT && DOWNLOAD_TIMEOUT <= Duration::from_secs(600),
+        "{DOWNLOAD_TIMEOUT:?}"
     );
 }
 
-/// A server paying out just ABOVE the minimum rate keeps moving the per-byte
-/// deadline ahead of the clock, so before the ceiling it held the download (and
-/// the app's exit waiting for it) for as long as the native size limit allowed:
-/// some 36 hours. The absolute ceiling stops it, as a timeout.
+/// A server paying out steadily stays inside the per-read timeout; the fixed
+/// total download timeout stops it without being extended by received bytes.
 #[test]
-fn a_download_paying_out_just_above_the_minimum_rate_is_stopped_by_the_ceiling() {
+fn a_download_paying_out_steadily_is_stopped_by_the_fixed_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
@@ -977,8 +955,6 @@ fn a_download_paying_out_just_above_the_minimum_rate_is_stopped_by_the_ceiling()
             .unwrap();
         let mut request = [0; 4096];
         assert!(stream.read(&mut request).unwrap() > 0, "an HTTP request");
-        // 16 KiB at 1,280 bytes a second: 25% above the 1,024 B/s minimum, so the
-        // whole body would take about 13 s and arrive intact.
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 16384\r\nConnection: close\r\n\r\n")
             .unwrap();
@@ -996,9 +972,7 @@ fn a_download_paying_out_just_above_the_minimum_rate_is_stopped_by_the_ceiling()
         Duration::ZERO,
         Settings {
             retries: 0,
-            download_grace: Duration::from_millis(300),
-            download_min_rate: 1024,
-            download_ceiling: Duration::from_millis(1500),
+            download_timeout: Duration::from_millis(500),
             ..Settings::default()
         },
     )
@@ -1019,7 +993,7 @@ fn a_download_paying_out_just_above_the_minimum_rate_is_stopped_by_the_ceiling()
     );
     assert!(
         took < Duration::from_secs(5),
-        "stopped by the ceiling, not by the end of the body: {took:?}"
+        "stopped by the fixed timeout, not by the end of the body: {took:?}"
     );
     worker.join().unwrap();
 }
@@ -1057,8 +1031,7 @@ fn a_download_trickling_below_the_minimum_rate_is_stopped_by_its_total_deadline(
         Duration::ZERO,
         Settings {
             retries: 0,
-            download_grace: Duration::from_millis(300),
-            download_min_rate: 1024,
+            download_timeout: Duration::from_millis(300),
             ..Settings::default()
         },
     )
@@ -1954,4 +1927,195 @@ fn gzip_encoded_responses_are_transparently_decompressed() {
             "client should advertise gzip support: {req}"
         );
     }
+}
+
+#[test]
+fn corrupt_gzip_fails_as_non_retryable_parse_error() {
+    for (label, content_type, call) in [
+        (
+            "json",
+            "application/json",
+            Box::new(|base: &str| get_project(base, "t", false, ID).map(drop))
+                as Box<dyn Fn(&str) -> Result<(), SpeleoDbError>>,
+        ),
+        (
+            "download",
+            "application/octet-stream",
+            Box::new(|base: &str| download_stalx(base, "t", false, ID).map(drop)),
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        listener.set_nonblocking(true).expect("nonblocking");
+        let worker = std::thread::spawn(move || {
+            let mut seen = 0usize;
+            let mut last = Instant::now();
+            let start = Instant::now();
+            loop {
+                let wait_until = if seen == 0 {
+                    start + Duration::from_secs(5)
+                } else {
+                    last + Duration::from_millis(600)
+                };
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).expect("blocking");
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let mut buf = [0_u8; 4096];
+                        let _ = stream.read(&mut buf);
+                        let bad_gz = b"definitely not valid gzip bytes!";
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bad_gz.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(bad_gz);
+                        seen += 1;
+                        last = Instant::now();
+                    }
+                    Err(_) if Instant::now() < wait_until => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            seen
+        });
+
+        let err = call(&base).expect_err("corrupt gzip must fail");
+        let attempts = worker.join().expect("server");
+        assert!(
+            matches!(err, SpeleoDbError::Parse(_)),
+            "{label}: corrupt gzip must map to Parse, got {err:?}"
+        );
+        assert_eq!(attempts, 1, "{label}: corrupt gzip must never be retried");
+    }
+}
+
+#[test]
+fn gzip_bomb_is_bounded_by_native_limit_and_fixed_timeout() {
+    use flate2::{write::GzEncoder, Compression};
+
+    // Part 1: gzip bomb exceeding `native_limit` fails immediately as Parse (no retries).
+    let mut enc = GzEncoder::new(Vec::new(), Compression::best());
+    enc.write_all(&vec![0_u8; 256 * 1024]).expect("compress");
+    let bomb_gz = enc.finish().expect("finish");
+    assert!(bomb_gz.len() < 4096, "bomb should be tiny on the wire");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    listener.set_nonblocking(true).expect("nonblocking");
+    let bomb_wire = bomb_gz.clone();
+    let worker = std::thread::spawn(move || {
+        let mut seen = 0usize;
+        let mut last = Instant::now();
+        let start = Instant::now();
+        loop {
+            let wait_until = if seen == 0 {
+                start + Duration::from_secs(5)
+            } else {
+                last + Duration::from_millis(600)
+            };
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("blocking");
+                    let mut buf = [0_u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bomb_wire.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&bomb_wire);
+                    seen += 1;
+                    last = Instant::now();
+                }
+                Err(_) if Instant::now() < wait_until => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        seen
+    });
+
+    let c = SdkClient::new(
+        &base,
+        Some("synthetic"),
+        false,
+        Duration::ZERO,
+        Settings {
+            retries: 2,
+            native_limit: 32 * 1024,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let err = c
+        .download(ID, None)
+        .expect_err("gzip bomb must be rejected");
+    let attempts = worker.join().expect("server");
+    assert!(
+        matches!(err, SpeleoDbError::Parse(_)),
+        "oversized gzip expansion must return Parse, got {err:?}"
+    );
+    assert_eq!(attempts, 1, "oversized gzip expansion must not retry");
+
+    // Part 2: trickling a single valid gzip stream that expands to large
+    // decompressed output must NOT inflate `download_timeout`.
+    let mut big_stream = GzEncoder::new(Vec::new(), Compression::best());
+    big_stream
+        .write_all(&vec![b'z'; 4 * 1024 * 1024])
+        .expect("compress");
+    let trickled_gz = big_stream.finish().expect("finish");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let worker = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut buf = [0_u8; 4096];
+        let _ = stream.read(&mut buf);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            trickled_gz.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        for piece in trickled_gz.chunks(64) {
+            if stream.write_all(piece).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let c = SdkClient::new(
+        &base,
+        Some("synthetic"),
+        false,
+        Duration::ZERO,
+        Settings {
+            retries: 0,
+            download_timeout: Duration::from_millis(400),
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let started = Instant::now();
+    let err = c
+        .download(ID, None)
+        .expect_err("trickling gzip bomb must time out");
+    let took = started.elapsed();
+    assert!(
+        matches!(
+            err,
+            SpeleoDbError::Transport {
+                cause: TransportCause::Timeout,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert!(
+        took < Duration::from_secs(2),
+        "decompressed bytes must not inflate download_timeout: {took:?}"
+    );
+    worker.join().expect("server");
 }

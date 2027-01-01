@@ -197,15 +197,18 @@ impl CachedV2 {
             SliceRef::new(Arc::clone(&bytes), start..start + raw.len())
         });
         let mut body = Vec::new();
+        let mut inserted_empty_stations = false;
         for member in body_members(&top) {
             if let Some((key, raw)) = member {
                 push_member_slice(&mut body, &bytes, text, key, raw);
             } else {
                 body.push(SliceRef::from_vec(super::local::EMPTY_STATIONS.to_vec()));
+                inserted_empty_stations = true;
             }
         }
 
-        let mut digest_members = Vec::with_capacity(top.len());
+        let mut digest_members =
+            Vec::with_capacity(top.len() + usize::from(inserted_empty_stations));
         for (key, raw) in &top {
             let k = key.as_ref();
             if NOT_SURVEY.contains(&k) {
@@ -216,6 +219,12 @@ impl CachedV2 {
             digest_members.push((
                 Cow::Owned(k.to_owned()),
                 SliceRef::new(Arc::clone(&bytes), start..start + raw_bytes.len()),
+            ));
+        }
+        if inserted_empty_stations {
+            digest_members.push((
+                Cow::Borrowed("stations"),
+                SliceRef::from_vec(b"[\n]".to_vec()),
             ));
         }
 
@@ -414,7 +423,7 @@ impl CachedV2 {
                 &self.to_bytes(),
                 extras,
                 false,
-                keep_display,
+                keep_display && extras.local.keep_legacy_display,
                 byte_cap,
             )?;
             return Self::parse(Arc::new(bytes));
@@ -1725,5 +1734,144 @@ mod tests {
             .unwrap();
         assert_eq!(act_b, exp_b);
         assert_eq!(act_r, exp_r);
+    }
+
+    #[test]
+    fn cached_v2_empty_stations_separator_digest_matches_materialized_bytes() {
+        use crate::persistence::stalx_v2::{rewrite_download, RawJson};
+
+        let empty = Project::new_at(
+            "Empty Extension",
+            None,
+            chrono::DateTime::from_timestamp(1_763_640_000, 0).unwrap(),
+        );
+        let mut base_extras = Extras::default();
+        base_extras
+            .history
+            .undo
+            .push(RawJson::parse(r#"{"t":"2026-01-01T00:00:00Z","k":"edit"}"#).unwrap());
+        let encoded = encode(&empty, &base_extras, Mode::Normal).unwrap();
+        let text = String::from_utf8(encoded).unwrap();
+        assert!(!text.contains("\"stations\":["));
+        // Place an unknown extension member after `history` so `body_members`
+        // inserts `EMPTY_STATIONS` as the body boundary separator.
+        let with_body_ext = text.replacen(
+            "\"end\":true}",
+            "\"x_body_ext\":{\"v\":1},\n\"end\":true}",
+            1,
+        );
+        let original = with_body_ext.into_bytes();
+
+        let parsed = CachedV2::parse(Arc::new(original.clone())).unwrap();
+        assert!(
+            String::from_utf8_lossy(&parsed.to_bytes()).contains("\"stations\":[\n],\n"),
+            "EMPTY_STATIONS separator should be inserted"
+        );
+        assert_eq!(
+            parsed.survey_digest("base-sha").unwrap(),
+            super::super::survey_digest(&parsed.to_bytes(), "base-sha").unwrap()
+        );
+
+        let mut download_extras = Extras::default();
+        download_extras.speleodb = Some(SpeleoDbLink {
+            undo_mode_raw: None,
+            endpoint: "https://example.invalid".to_string(),
+            project_id: "11111111-2222-4333-8444-555555555555".to_string(),
+            project_name: "Empty Extension".to_string(),
+            undo_mode: Some(crate::models::UndoMode::Full),
+        });
+        for keep_history in [false, true] {
+            let dl = parsed
+                .with_download(&download_extras, keep_history)
+                .unwrap();
+            let materialized = dl.to_bytes();
+            assert_eq!(
+                materialized,
+                rewrite_download(&original, &download_extras, keep_history).unwrap(),
+                "keep_history={keep_history}"
+            );
+            assert_eq!(
+                dl.survey_digest("base-sha").unwrap(),
+                super::super::survey_digest(&materialized, "base-sha").unwrap(),
+                "cached vs materialized digest mismatch for keep_history={keep_history}"
+            );
+        }
+    }
+
+    #[test]
+    fn cached_v2_with_local_matches_rewrite_local_on_history_prune_with_migrated_display() {
+        use chrono::TimeZone as _;
+
+        use crate::persistence::stalx_v2::{IgnoredWarning, RawJson};
+
+        let (project, mut extras) = generate(23, SMALL);
+        let live_shot = project
+            .lines()
+            .iter()
+            .flat_map(|l| &l.shots)
+            .next()
+            .unwrap()
+            .uuid
+            .clone();
+        extras.local.keep_legacy_display = true;
+        extras
+            .local
+            .display
+            .insert("showGrid".to_string(), "true".to_string());
+        extras.ignored_warnings = vec![IgnoredWarning {
+            shot: live_shot.clone(),
+            code: "LIVE_WARNING".to_string(),
+            at: chrono::Utc
+                .timestamp_opt(1_750_000_001, 0)
+                .single()
+                .unwrap(),
+            comment: Some("keep".to_string()),
+        }];
+        extras
+            .history
+            .undo
+            .push(RawJson::parse(r#"{"t":"2026-01-01T00:00:00Z","k":"edit"}"#).unwrap());
+
+        let validated = ValidatedProject::validate(&project).unwrap();
+        let (original, _, layout) =
+            encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap();
+        assert!(String::from_utf8_lossy(&original).contains("\"display\":"));
+
+        let arc = Arc::new(original.clone());
+        let from_encoded = CachedV2::from_encoded(Arc::clone(&arc), layout);
+        let from_parsed = CachedV2::parse(arc).unwrap();
+
+        // Display has migrated to DisplayStore (`keep_legacy_display = false`),
+        // history changed (cleared), and the retained live-shot warning remains.
+        let mut next_extras = extras.clone();
+        next_extras.local.keep_legacy_display = false;
+        next_extras.local.display.clear();
+        next_extras.history.undo.clear();
+
+        let expected = rewrite_local(&original, &next_extras).unwrap();
+        let expected_text = String::from_utf8_lossy(&expected);
+        assert!(!expected_text.contains("\"display\":"));
+        assert!(expected_text.contains(&live_shot));
+
+        for candidate in [&from_encoded, &from_parsed] {
+            let actual = candidate
+                .with_local(&next_extras, false)
+                .unwrap()
+                .to_bytes();
+            assert_eq!(actual, expected);
+        }
+
+        // When `keep_legacy_display` remains true, legacy display stays intact.
+        let mut kept_extras = next_extras;
+        kept_extras.local.keep_legacy_display = true;
+        let expected_kept = rewrite_local(&original, &kept_extras).unwrap();
+        assert!(String::from_utf8_lossy(&expected_kept).contains("\"display\":"));
+        for candidate in [&from_encoded, &from_parsed] {
+            let actual = candidate
+                .with_local(&kept_extras, false)
+                .unwrap()
+                .to_bytes();
+            assert_eq!(actual, expected_kept);
+        }
     }
 }

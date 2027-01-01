@@ -160,6 +160,7 @@ fn build_tile_http_client(follow_redirects: bool) -> Result<reqwest::Client, Str
         reqwest::redirect::Policy::none()
     };
     reqwest::Client::builder()
+        .no_gzip()
         .redirect(redirect)
         .retry(reqwest::retry::never())
         .connect_timeout(TILE_CONNECT_TIMEOUT)

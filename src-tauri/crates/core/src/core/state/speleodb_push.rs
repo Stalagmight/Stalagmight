@@ -65,9 +65,9 @@ pub(super) enum PushOutcome {
     /// bit was cleared UNLESS an edit landed after push_start (then it is retained for
     /// the next push), so the caller must re-check it before releasing the lock.
     ///
-    /// `undo_history_omitted` (sdk#3): the uploaded copy left its undo history out
-    /// to fit under the server's upload limit (see
-    /// [`push_snapshot`]); a new revision landed without it.
+    /// `undo_history_omitted`: the uploaded copy left its undo history out to
+    /// fit under the server's upload limit (see [`push_snapshot_from_cached`]);
+    /// a new revision landed without it.
     Confirmed { undo_history_omitted: bool },
     /// A stranger commit sits between our BASE and the server tip - never pushed.
     /// Stay locked + dirty for the user to reconcile (#198).
@@ -858,8 +858,8 @@ impl AppState {
         })
     }
 
-    /// Save, build the push snapshot ([`push_snapshot`]) and push it as one
-    /// commit, then reconcile the dirty bit, BASE and the history from the result.
+    /// Save, build the push snapshot ([`push_snapshot_from_cached`]) and push
+    /// it as one commit, then reconcile the dirty bit, BASE and history.
     pub(super) fn speleodb_upload(
         &self,
         endpoint: &str,

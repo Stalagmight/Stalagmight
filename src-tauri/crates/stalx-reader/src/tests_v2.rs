@@ -1108,6 +1108,83 @@ fn skip_non_survey_matches_full_decode_validation_and_limits() {
 }
 
 #[test]
+fn hostile_summary_counts_do_not_over_allocate() {
+    let (project, _) = hub_project();
+    let bytes = encoded(&project);
+    let text = String::from_utf8(bytes).unwrap();
+    // Inflate summary hints to huge numbers on a multi-megabyte padded file
+    // so upfront pre-reservation is bounded by the 16_384 cap and divisors.
+    let stations_from = format!("\"stations\":{}", project.stations.len());
+    let lines_from = format!("\"lines\":{}", project.lines().len());
+    let mut hostile = text
+        .replacen(&stations_from, "\"stations\":999999999", 1)
+        .replacen(&lines_from, "\"lines\":999999999", 1);
+    assert!(hostile.contains("\"stations\":999999999"));
+    assert!(hostile.contains("\"lines\":999999999"));
+    let pad = " ".repeat(2 * 1024 * 1024);
+    hostile.insert_str(0, &pad);
+
+    let survey = read_bytes(hostile.as_bytes(), &ReadOptions::default()).unwrap();
+    assert_eq!(survey.sections.len(), 4);
+}
+
+#[test]
+fn secondary_array_limit_is_checked_before_decoding_invalid_rows() {
+    let (project, _) = hub_project();
+    let text = String::from_utf8(encoded(&project)).unwrap();
+    let with_invalid_ignore = text.replacen(
+        "\"end\":true}",
+        "\"ignored_warnings\":[{}],\n\"end\":true}",
+        1,
+    );
+    let err = read_bytes(
+        with_invalid_ignore.as_bytes(),
+        &ReadOptions::default().count_limits(CountLimits::default().ignored_warnings(0)),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ReadError::TooComplex {
+                what: Limit::IgnoredWarnings,
+                count: 1,
+                max: 0
+            }
+        ),
+        "limit check must fire before field validation: {err:?}"
+    );
+
+    // Without the cap, the same invalid row still fails as corrupt.
+    let err = read_bytes(with_invalid_ignore.as_bytes(), &ReadOptions::default()).unwrap_err();
+    assert_eq!(invalid_kind(&err), Some(InvalidKind::Corrupt), "{err}");
+}
+
+#[test]
+fn leading_whitespace_non_stalx_file_is_rejected_and_cap_enforced() {
+    let dir = TempDir::new().unwrap();
+    let non_stalx = dir.path().join("spaces-non-stalx.bin");
+    let mut content = vec![b' '; 128 * 1024];
+    content.extend_from_slice(b"NOT A STALX FILE");
+    std::fs::write(&non_stalx, &content).unwrap();
+    let err = read_file_with(&non_stalx, &ReadOptions::default()).unwrap_err();
+    assert_eq!(invalid_kind(&err), Some(InvalidKind::NotSqlite), "{err}");
+
+    let (project, _) = hub_project();
+    let json = encoded(&project);
+    let padded_path = dir.path().join("spaces-over-cap.stalx");
+    let mut padded = vec![b' '; 32 * 1024];
+    padded.extend_from_slice(&json);
+    std::fs::write(&padded_path, &padded).unwrap();
+    let cap = (padded.len() - 1) as u64;
+    let err =
+        read_file_with(&padded_path, &ReadOptions::default().max_file_bytes(cap)).unwrap_err();
+    assert!(
+        matches!(err, ReadError::TooLarge { max } if max == cap),
+        "{err:?}"
+    );
+}
+
+#[test]
 #[ignore = "bench: run on demand in release"]
 #[expect(clippy::print_stdout, reason = "benchmark output")]
 fn bench_json_read_v2() {

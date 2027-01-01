@@ -463,24 +463,42 @@ pub fn read_file_with(path: &Path, options: &ReadOptions) -> Result<Survey, Read
             return Err(ReadError::TooLarge { max: cap });
         }
         let limit_plus_one = cap.saturating_add(1);
+        let mut read_total = 0_u64;
         let mut prefix = Vec::new();
         let mut chunk = Vec::with_capacity(SNIFF_BYTES as usize);
         let mut padded = false;
         let first = loop {
             remaining(expires)?;
-            let left = limit_plus_one.saturating_sub(prefix.len() as u64);
+            let left = limit_plus_one.saturating_sub(read_total);
             if left == 0 {
                 return Err(ReadError::TooLarge { max: cap });
             }
             chunk.clear();
             let to_read = SNIFF_BYTES.min(left);
             let n = (&mut file).take(to_read).read_to_end(&mut chunk)?;
-            prefix.extend_from_slice(&chunk);
-            if prefix.len() as u64 > cap {
+            read_total = read_total.saturating_add(n as u64);
+            if read_total > cap {
                 return Err(ReadError::TooLarge { max: cap });
             }
-            if let Some(tok) = first_token(&chunk) {
-                break Some(tok);
+            if let Some(pos) = first_token_pos(&chunk) {
+                if padded {
+                    prefix.clear();
+                    prefix.extend_from_slice(&chunk[pos..]);
+                } else {
+                    prefix.extend_from_slice(&chunk);
+                }
+                break Some(chunk[pos]);
+            }
+            if !padded {
+                let keep = 16usize.saturating_sub(prefix.len());
+                prefix.extend_from_slice(&chunk[..keep.min(chunk.len())]);
+                if read_total >= 16
+                    || prefix
+                        .first()
+                        .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+                {
+                    padded = true;
+                }
             }
             if n < to_read as usize {
                 break None;
@@ -492,9 +510,9 @@ pub fn read_file_with(path: &Path, options: &ReadOptions) -> Result<Survey, Read
             let copy = dir.path().join("project.stalx");
             let mut dst = std::fs::File::create(&copy)?;
             dst.write_all(&prefix)?;
-            let rem = limit_plus_one.saturating_sub(prefix.len() as u64);
+            let rem = limit_plus_one.saturating_sub(read_total);
             let rest = std::io::copy(&mut file.take(rem), &mut dst)?;
-            let main_bytes = (prefix.len() as u64).saturating_add(rest);
+            let main_bytes = read_total.saturating_add(rest);
             if main_bytes > cap {
                 return Err(ReadError::TooLarge { max: cap });
             }
@@ -509,11 +527,17 @@ pub fn read_file_with(path: &Path, options: &ReadOptions) -> Result<Survey, Read
             return sqlite::read(&copy, options, expires);
         }
         if first == Some(b'{') || (!padded && looks_like_v2_or_bom_stalx(&prefix)) {
-            let extra = (meta.len().min(cap) as usize).saturating_sub(prefix.len());
+            let target = usize::try_from(meta.len().min(cap)).unwrap_or(0);
+            let discarded =
+                usize::try_from(read_total.saturating_sub(prefix.len() as u64)).unwrap_or(0);
+            let extra = target
+                .saturating_sub(discarded)
+                .saturating_sub(prefix.len());
             prefix.reserve(extra);
-            let rem = limit_plus_one.saturating_sub(prefix.len() as u64);
-            (&mut file).take(rem).read_to_end(&mut prefix)?;
-            if prefix.len() as u64 > cap {
+            let rem = limit_plus_one.saturating_sub(read_total);
+            let n = (&mut file).take(rem).read_to_end(&mut prefix)?;
+            read_total = read_total.saturating_add(n as u64);
+            if read_total > cap {
                 return Err(ReadError::TooLarge { max: cap });
             }
             drop(file);
@@ -577,11 +601,14 @@ fn looks_like_v2_or_bom_stalx(head: &[u8]) -> bool {
     first_token(head) == Some(b'{')
 }
 
-fn first_token(bytes: &[u8]) -> Option<u8> {
+fn first_token_pos(bytes: &[u8]) -> Option<usize> {
     bytes
         .iter()
-        .copied()
-        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        .position(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+}
+
+fn first_token(bytes: &[u8]) -> Option<u8> {
+    first_token_pos(bytes).map(|pos| bytes[pos])
 }
 
 /// A panic anywhere in the read becomes [`ReadError::Internal`] instead of

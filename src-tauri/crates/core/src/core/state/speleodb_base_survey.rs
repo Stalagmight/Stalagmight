@@ -132,11 +132,12 @@ pub(super) fn base_digest(bytes: &[u8], base: Option<&str>) -> Option<String> {
 
 /// [`stalx_v2::probe_path`] with stale unpushed marks settled via `base_survey`.
 ///
-/// Caches both settled-stale (`true`) and real-work (`false`) verdicts keyed by
-/// file identity metadata plus header sync fields so repeated probes of an
-/// unchanged file avoid re-reading and re-hashing the whole survey body.
+/// Caches only dirty (`is_stale == false`) verdicts keyed by file metadata and
+/// sync fields so unchanged copies with real work avoid repeated full-file
+/// hashing. Clean (`is_stale == true`) verdicts are never cached so a
+/// same-length edit preserving mtime can never fail open.
 pub(super) fn probe_settled(path: &Path) -> std::io::Result<Header> {
-    let mut header = stalx_v2::probe_path(path)?;
+    let header = stalx_v2::probe_path(path)?;
     let sync = header
         .local
         .as_ref()
@@ -149,12 +150,7 @@ pub(super) fn probe_settled(path: &Path) -> std::io::Result<Header> {
     else {
         return Ok(header);
     };
-    if let Some(is_stale) = key.as_ref().and_then(|key| settled_cached(path, key)) {
-        if is_stale {
-            if let Some(local) = header.local.as_mut() {
-                local.speleodb.unpushed_edits = false;
-            }
-        }
+    if key.as_ref().is_some_and(|key| is_known_dirty(path, key)) {
         return Ok(header);
     }
     let (bytes, meta) = match read_whole_with_meta(path) {
@@ -183,9 +179,9 @@ pub(super) fn probe_settled(path: &Path) -> std::io::Result<Header> {
                 "speleodb: the copy holds exactly its BASE survey; its un-uploaded mark is stale"
             );
             local.speleodb.unpushed_edits = false;
-        }
-        if let Some(exact_key) = exact_key {
-            remember_settled(path, exact_key, is_stale);
+            forget_dirty(path);
+        } else if let Some(exact_key) = exact_key {
+            remember_dirty(path, exact_key);
         }
     }
     Ok(whole)
@@ -241,23 +237,23 @@ impl SettleKey {
     }
 }
 
-/// Cached [`probe_settled`] verdicts (`true` = stale mark settled clean,
-/// `false` = real un-uploaded work), keyed by path and [`SettleKey`].
-static SETTLE_CACHE: Mutex<Option<HashMap<PathBuf, (SettleKey, bool)>>> = Mutex::new(None);
+/// Fail-safe cache of dirty (`is_stale == false`) [`probe_settled`] verdicts,
+/// keyed by path and [`SettleKey`]. Clean verdicts are never cached.
+static SETTLE_CACHE: Mutex<Option<HashMap<PathBuf, SettleKey>>> = Mutex::new(None);
 
 /// Upper bound on cached paths; past it the cache starts over.
 const SETTLE_CACHE_KEPT: usize = 256;
 
-fn settled_cached(path: &Path, key: &SettleKey) -> Option<bool> {
+fn is_known_dirty(path: &Path, key: &SettleKey) -> bool {
     SETTLE_CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .and_then(|known| known.get(path))
-        .and_then(|(known, is_stale)| (known == key).then_some(*is_stale))
+        .is_some_and(|known| known == key)
 }
 
-fn remember_settled(path: &Path, key: SettleKey, is_stale: bool) {
+fn remember_dirty(path: &Path, key: SettleKey) {
     let mut known = SETTLE_CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -265,17 +261,26 @@ fn remember_settled(path: &Path, key: SettleKey, is_stale: bool) {
     if known.len() >= SETTLE_CACHE_KEPT {
         known.clear();
     }
-    known.insert(path.to_path_buf(), (key, is_stale));
+    known.insert(path.to_path_buf(), key);
 }
 
-/// Read the file at `path` (capped at [`MAX_V2_FILE_BYTES`]) together with the
-/// open handle's metadata so cache keying matches the exact bytes hashed.
+fn forget_dirty(path: &Path) {
+    if let Some(known) = SETTLE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        known.remove(path);
+    }
+}
+
+/// Read the regular file at `path` (capped at [`MAX_V2_FILE_BYTES`]) together
+/// with the open handle's metadata so cache keying matches the exact bytes hashed.
 fn read_whole_with_meta(path: &Path) -> std::io::Result<(Vec<u8>, std::fs::Metadata)> {
     use std::io::Read as _;
     #[cfg(test)]
     WHOLE_READS.with(|reads| reads.set(reads.get() + 1));
-    let file = std::fs::File::open(path)?;
-    let meta = file.metadata()?;
+    let (file, meta) = crate::persistence::open_regular(path)?;
     let len = meta.len();
     if len > MAX_V2_FILE_BYTES {
         return Err(std::io::Error::new(

@@ -22,16 +22,15 @@
 //! ([`AppState::persist_pending_local_state`]).
 //!
 //! The read runs without any lock (a legacy migration takes seconds), so the
-//! file can change between the read and the commit: one of our own writes
-//! (a save, a display toggle's local-only save, Save As or Save a Copy onto
-//! that path) or another program's. The commit re-reads the fingerprint
-//! under the `project` guard, which every write of ours to the open file
-//! holds, and refuses a read the file no longer holds; the open then reads it
-//! again, up to [`OPEN_ATTEMPTS`] reads. Committed, the guard's fingerprint
-//! was stale: the next save was refused as "changed by another program" for
-//! our own write. Those writes are serialized by that guard, so a second read
-//! converges; a file another program keeps rewriting is opened as last read,
-//! and the guard then says so at the next save, which is true.
+//! file can change between the read and the commit: one of our own writes (a
+//! save, a SpeleoDB local-only save, Save As or Save a Copy onto that path) or
+//! another program's. The commit verifies the streaming SHA-256 fingerprint
+//! outside `project.lock()`, then re-checks file metadata and whether the live
+//! open session's fingerprint changed during that hash under `project.lock()`,
+//! refusing a read the file no longer holds; the open then reads it again, up
+//! to [`OPEN_ATTEMPTS`] reads. Our own writes are serialized by that guard, so
+//! a second read converges; a file another program keeps rewriting is opened as
+//! last read, and the save guard then says so at the next save.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -630,6 +629,10 @@ impl AppState {
         if opened.replacing.is_none() {
             self.speleodb_release_held_lock_detached();
         }
+        // Capture the live session's fingerprint before the unlocked hash so an
+        // intervening in-app save on the same path triggers a retry, while a
+        // reload of a stably externally modified file commits on attempt 1.
+        let live_before_hash = self.with_file(|f| (f.session_id, f.fingerprint.clone()));
         // Run streaming SHA-256 outside `project.lock()` so large file opens
         // never block UI reads or commands, then re-verify with fast stat +
         // in-memory fingerprint checks once the lock is held.
@@ -653,15 +656,17 @@ impl AppState {
         let open_same_file_changed = match (
             proj_guard.as_ref().and_then(|p| p.file_path.as_deref()),
             opened.project.file_path.as_deref(),
-            opened.file.fingerprint.as_ref(),
         ) {
-            (Some(open_path), Some(new_path), Some(expected))
+            (Some(open_path), Some(new_path))
                 if super::project_io::same_file(open_path, new_path) =>
             {
                 self.with_file(|f| {
-                    f.fingerprint
-                        .as_ref()
-                        .is_some_and(|live| !live.same_content(expected))
+                    f.session_id != live_before_hash.0
+                        || match (&f.fingerprint, &live_before_hash.1) {
+                            (Some(live), Some(before)) => !live.same_content(before),
+                            (None, None) => false,
+                            _ => true,
+                        }
                 })
             }
             _ => false,
@@ -1638,6 +1643,33 @@ mod tests {
         // Fresh read commits cleanly and updates the open project.
         let fresh = state.read_project_file(&path).unwrap();
         assert!(state.commit_opened(fresh, IfChanged::ReadAgain).is_ok());
+
+        // Reloading the already-open path after a stable external rewrite must
+        // succeed on the first ReadAgain attempt (live session fingerprint is
+        // compared against its pre-hash value, not the newly read file).
+        let mut externally_rewritten = Project::new("Survey External v2", None);
+        externally_rewritten.settings.surface_elevation = Some(99.5);
+        std::fs::write(
+            &path,
+            encode(&externally_rewritten, &Extras::default(), Mode::Normal).unwrap(),
+        )
+        .unwrap();
+        let mut external_reload = state.read_project_file(&path).unwrap();
+        external_reload.replacing = Some(state.speleodb_session_generation());
+        assert!(state
+            .commit_opened(external_reload, IfChanged::ReadAgain)
+            .is_ok());
+        assert_eq!(
+            state
+                .project
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .settings
+                .surface_elevation,
+            Some(99.5)
+        );
 
         // A reload whose session moved returns SessionMoved even if the file
         // also changed on disk.

@@ -1249,7 +1249,7 @@ fn an_earlier_base_revision_installs_converted_with_its_digest() {
 }
 
 #[test]
-fn a_copy_with_a_stale_mark_is_hashed_once_while_it_is_unchanged() {
+fn settle_cache_never_fails_open_on_same_length_mtime_preserving_edit() {
     use super::speleodb_base_survey::whole_reads;
 
     crate::test_helpers::with_isolated_config(|| {
@@ -1263,31 +1263,45 @@ fn a_copy_with_a_stale_mark_is_hashed_once_while_it_is_unchanged() {
         drop(state);
 
         let state = signed_in(&endpoint);
-        let before = whole_reads();
-        for _ in 0..3 {
-            assert!(!listed_unpushed(&state), "stale mark settles clean");
-        }
+        assert!(!listed_unpushed(&state), "stale mark settles clean");
+
+        // Mutate survey bytes in place with identical length and restored mtime.
+        // Because clean verdicts are never cached, the next probe must re-hash
+        // and immediately see real un-uploaded work.
+        let mtime = std::fs::metadata(&dest)
+            .expect("meta")
+            .modified()
+            .expect("mtime");
+        let original = std::fs::read_to_string(&dest).expect("read");
+        assert!(original.contains(r#""name":"Remote""#));
+        let mutated = original.replace(r#""name":"Remote""#, r#""name":"RemotX""#);
+        assert_eq!(mutated.len(), original.len());
+        let mut handle = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&dest)
+            .expect("open in place");
+        handle.write_all(mutated.as_bytes()).expect("write");
+        handle.set_modified(mtime).expect("restore mtime");
+        drop(handle);
         assert_eq!(
-            whole_reads() - before,
-            1,
-            "settled-stale copy is hashed once while unchanged"
+            std::fs::metadata(&dest)
+                .expect("meta")
+                .modified()
+                .expect("mtime"),
+            mtime
         );
 
-        // Save real work to the file: cache invalidates and reads once again.
-        let state = open_for_editing(&endpoint, &dest);
-        set_elevation(&state, Some(22.0));
-        save(&state);
-        drop(state);
-
-        let state = signed_in(&endpoint);
         let before = whole_reads();
         for _ in 0..3 {
-            assert!(listed_unpushed(&state), "saved work stays marked dirty");
+            assert!(
+                listed_unpushed(&state),
+                "same-length mtime-preserving edit must never be reported clean"
+            );
         }
         assert_eq!(
             whole_reads() - before,
             1,
-            "changed file invalidates cached settled verdict and re-reads once"
+            "dirty copy is hashed once while unchanged"
         );
     });
 }

@@ -1131,8 +1131,18 @@ fn apply_unit_conversion(
     for shot in raw_shots {
         shot.length = feet_to_meters(shot.length);
         shot.depth = feet_to_meters(shot.depth);
-        if shot.depth_in != -1.0 {
-            shot.depth_in = feet_to_meters(shot.depth_in);
+        if (shot.depth_in - -1.0).abs() > f64::EPSILON {
+            let converted = feet_to_meters(shot.depth_in);
+            shot.depth_in = if converted == -1.0 {
+                let raw = shot.depth_in * FEET_TO_METERS;
+                if raw == -1.0 {
+                    -1.000_001
+                } else {
+                    raw
+                }
+            } else {
+                converted
+            };
         }
         shot.left = feet_to_meters(shot.left);
         shot.right = feet_to_meters(shot.right);
@@ -2762,6 +2772,43 @@ mod tests {
         assert_eq!(
             feet_to_meters(1e305).to_bits(),
             (1e305 * FEET_TO_METERS).to_bits()
+        );
+    }
+
+    #[test]
+    fn imperial_depth_in_never_rounds_onto_minus_one_sentinel() {
+        let shots = [
+            tml_shot_xml_depth(0, -1, "START", "Start", 0.0, -1.0),
+            tml_shot_xml_depth(1, 0, "REAL", "Main", 10.0, -1.0),
+            tml_shot_xml_depth(2, 1, "REAL", "Main", 5.0, -3.28084),
+            tml_shot_xml_depth(3, 2, "REAL", "Main", 8.0, -1.0),
+        ]
+        .join("\n");
+        let tml = parse_synthetic_tmlu(&wrap_xml_with("ft", 0.0, &shots));
+        let line = &tml.lines[0];
+        let [first, second, third] = &line.shots[..] else {
+            panic!("unexpected shots: {:?}", line.shots);
+        };
+
+        // -3.28084 ft rounds to -1.0 at 6 decimals; keep the unrounded meter value
+        // so it stays distinct from the -1.0 inheritance sentinel.
+        let expected_measured = -3.28084 * FEET_TO_METERS;
+        assert_ne!(second.depth_in, -1.0);
+        assert_eq!(second.depth_in.to_bits(), expected_measured.to_bits());
+        assert_eq!(first.depth_in.to_bits(), (-1.0_f64).to_bits());
+        assert_eq!(third.depth_in.to_bits(), (-1.0_f64).to_bits());
+
+        let normalized = convert_shots_to_shot_data(&line.shots, line.start_depth, false);
+        assert_eq!(normalized[0].depth_in.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            normalized[1].depth_in.to_bits(),
+            expected_measured.to_bits(),
+            "measured -3.28084 ft must not inherit previous shot depth"
+        );
+        assert_eq!(
+            normalized[2].depth_in.to_bits(),
+            1.524_f64.to_bits(),
+            "genuine -1.0 sentinel must inherit previous shot depth (5 ft = 1.524 m)"
         );
     }
 

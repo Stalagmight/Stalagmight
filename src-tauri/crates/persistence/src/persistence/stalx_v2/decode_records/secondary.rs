@@ -49,7 +49,6 @@ impl<'de> Visitor<'de> for SectionsSeed<'_, '_> {
             else {
                 return Ok(());
             };
-            self.ctx.count(Limit::Sections, 1)?;
             self.out.push(section);
             element += 1;
         }
@@ -64,6 +63,7 @@ impl<'de> DeserializeSeed<'de> for SectionSeed<'_, '_> {
     type Value = Section;
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Section, D::Error> {
+        self.ctx.count(Limit::Sections, 1)?;
         d.deserialize_map(self)
     }
 }
@@ -139,7 +139,6 @@ impl<'de> Visitor<'de> for DatumsSeed<'_, '_> {
             else {
                 return Ok(());
             };
-            self.ctx.count(Limit::Datums, 1)?;
             self.out.push(datum);
             element += 1;
         }
@@ -154,6 +153,7 @@ impl<'de> DeserializeSeed<'de> for DatumSeed<'_, '_> {
     type Value = ZeroDatum;
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<ZeroDatum, D::Error> {
+        self.ctx.count(Limit::Datums, 1)?;
         d.deserialize_map(self)
     }
 }
@@ -256,7 +256,6 @@ impl<'de> Visitor<'de> for PlacementsSeed<'_, '_> {
             else {
                 return Ok(());
             };
-            self.ctx.count(Limit::Placements, 1)?;
             self.out.push(placement);
             element += 1;
         }
@@ -271,6 +270,7 @@ impl<'de> DeserializeSeed<'de> for PlacementSeed<'_, '_> {
     type Value = Placement;
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Placement, D::Error> {
+        self.ctx.count(Limit::Placements, 1)?;
         d.deserialize_map(self)
     }
 }
@@ -346,7 +346,6 @@ impl<'de> Visitor<'de> for ClosuresSeed<'_, '_> {
             else {
                 return Ok(());
             };
-            self.ctx.count(Limit::Closures, 1)?;
             self.out.push(closure);
             element += 1;
         }
@@ -361,6 +360,7 @@ impl<'de> DeserializeSeed<'de> for ClosureSeed<'_, '_> {
     type Value = LoopClosure;
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<LoopClosure, D::Error> {
+        self.ctx.count(Limit::Closures, 1)?;
         d.deserialize_map(self)
     }
 }
@@ -474,7 +474,6 @@ impl<'de> Visitor<'de> for IgnoredWarningsSeed<'_, '_> {
             else {
                 return Ok(());
             };
-            self.ctx.count(Limit::IgnoredWarnings, 1)?;
             if let Some(w) = warning {
                 self.out.push(w);
             }
@@ -492,6 +491,7 @@ impl<'de> DeserializeSeed<'de> for IgnoreSeed<'_, '_> {
     type Value = Option<IgnoredWarning>;
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        self.ctx.count(Limit::IgnoredWarnings, 1)?;
         d.deserialize_map(self)
     }
 }
