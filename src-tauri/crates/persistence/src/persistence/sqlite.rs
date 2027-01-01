@@ -124,11 +124,9 @@ pub const SCHEMA_VERSION: i32 = 18;
 /// - **v14→v15** removed the `ApplyCollabChanges` `Command` variant with Ariane
 ///   collaboration mode. `Command` is internally tagged (`tag = "type"`) with no
 ///   catch-all, so a stored `apply_collab_changes` entry stops deserializing
-///   outright - and `UndoStack::load_from_persisted_with_timestamps` SKIPS a bad
-///   entry rather than truncating, keeping the entries on BOTH sides. The stack
-///   loads with a HOLE, and undoing past it replays surviving older entries
-///   (position-keyed `ShotSnapshot`s, the apply's own `ProjectSnapshotPair`)
-///   against a tree they no longer describe.
+///   outright. `UndoStack::load_from_persisted_with_timestamps` cuts the stack
+///   there and reports the history as unreadable, which would blame the file for
+///   what the upgrade retired.
 ///
 /// v11→v12 drops the stacks as well, but conditionally - only when the pitch
 /// flip actually moved a section (see `invalidate_pre_pitch_flip_state`).
@@ -569,14 +567,16 @@ mod write;
 pub use datum_extras::holds_datum_extras;
 #[cfg(any(test, feature = "test-support"))]
 pub use live_scan::LiveScan;
-/// How many `resolved_warnings` rows a carry-over will examine (#517). Exported
-/// so a caller's test can size a fixture against the real ceiling instead of
-/// hard-coding a copy of it.
-pub use newer_schema::NewerSchema;
+pub(crate) use newer_schema::file_name_of;
+pub use newer_schema::{check_header_not_newer, NewerSchema};
 pub use repair::same_file_on_disk;
+pub(crate) use schema_guard::check_untrusted_schema;
 pub use schema_guard::{
     check_schema, declares_virtual_table, refused_schema_object, RefusedSchemaObject,
 };
+/// How many `resolved_warnings` rows a carry-over will examine (#517). Exported
+/// so a caller's test can size a fixture against the real ceiling instead of
+/// hard-coding a copy of it.
 pub use warnings::MAX_CARRIED_RESOLVED_WARNINGS;
 
 /// A stringified page of rows from a raw sqlite table.
@@ -664,6 +664,22 @@ mod diagnostic_tests;
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod newer_schema_tests;
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod recovery_guard_tests;
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod fk_rebuild_tests;
 
 #[cfg(test)]
 #[expect(

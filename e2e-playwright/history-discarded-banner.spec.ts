@@ -66,7 +66,7 @@ test.describe('Discarded-history banner', () => {
     // Lead with what happened, then the reassurance that matters most: the survey
     // itself is intact. A user who reads "history discarded" and nothing else has
     // every reason to assume they just lost data.
-    await expect(banner).toContainText('Edit history could not be read');
+    await expect(banner).toContainText('edit history could not be read');
     await expect(banner).toContainText('survey data is unaffected');
     // No action button: there is nothing the user can do about it, and
     // docs/notifications.md reserves actions for surfaces that offer a way out. Assert

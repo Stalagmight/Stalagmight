@@ -3,6 +3,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 
+use super::newer_schema::SQLITE_HEADER;
 use super::{BackupInfo, Database, SalvagedData, SalvagedSection};
 
 impl Database {
@@ -401,15 +402,23 @@ impl Database {
 
     /// Open a database for recovery purposes, skipping integrity checks.
     /// This allows reading whatever data is still accessible from a corrupt file.
+    ///
+    /// Refused, as on any open: a file a newer Stalagmight saved, which is not
+    /// damaged, and a schema that could run SQL the file chose.
     pub fn open_for_recovery(path: &Path) -> Result<Self> {
         tracing::info!("Opening database for recovery at: {:?}", path);
 
         if !path.exists() {
             anyhow::bail!("File does not exist");
         }
+        Self::check_not_newer_at(path)?;
 
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .context("Failed to open database for recovery")?;
+        // An unreadable schema is let through: SQLite reads the schema before it
+        // runs any statement, so each read below fails and reports itself, and
+        // nothing the file defines can run.
+        schema_is_readable(&conn)?;
 
         let db = Self { conn };
         // Skip integrity check intentionally - we know the file may be corrupt
@@ -421,12 +430,17 @@ impl Database {
     /// Always creates a backup first (`path.stalx.backup`, with numeric
     /// suffixes to avoid overwriting existing backups).
     ///
+    /// Refuses, before it writes anything, a file a newer Stalagmight saved and
+    /// a schema that could run SQL the file chose: REINDEX and VACUUM evaluate
+    /// the file's own index expressions and constraints.
+    ///
     /// Returns `(backup_path, integrity_ok)`.
     pub fn attempt_repair(path: &Path) -> Result<(std::path::PathBuf, bool)> {
         tracing::info!("Attempting repair of: {:?}", path);
 
-        // 0. A newer schema's file is not this build's to rewrite (#649).
+        // 0. A newer schema's file is not this build's to rewrite.
         Self::check_not_newer_at(path)?;
+        refuse_hostile_schema_at(path)?;
 
         // 1. Create backup (never overwrite existing backups)
         let backup_path = Self::create_numbered_backup(path)?;
@@ -434,6 +448,12 @@ impl Database {
 
         // 2. Open read-write (skip our integrity check wrapper)
         let conn = Connection::open(path).context("Failed to open database for repair")?;
+        // Asked again of this connection: its first read rolls back a journal
+        // the read-only checks could not see past.
+        if !schema_is_readable(&conn)? {
+            anyhow::bail!("the file's schema cannot be read, so it is too damaged to repair");
+        }
+        super::newer_schema::check_not_newer(&conn)?;
 
         // 3. Rebuild indexes
         if let Err(e) = conn.execute_batch("REINDEX;") {
@@ -658,8 +678,51 @@ impl Database {
     }
 }
 
-/// The first 16 bytes of every SQLite database file.
-const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+/// Harden `conn` and refuse a schema that could run SQL the file chose
+/// ([`super::check_untrusted_schema`]). `Ok(false)` when the file is too damaged
+/// for SQLite to read its schema at all, which is no refusal here: these are the
+/// files recovery is for. Any other failure to check is an error, so a schema is
+/// never trusted because the check could not run.
+fn schema_is_readable(conn: &Connection) -> Result<bool> {
+    use rusqlite::ErrorCode;
+
+    let Err(error) = super::check_untrusted_schema(conn) else {
+        return Ok(true);
+    };
+    let damaged = error
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code)
+        .is_some_and(|code| matches!(code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase));
+    if !damaged {
+        return Err(error);
+    }
+    tracing::warn!(%error, "The database's schema cannot be read");
+    Ok(false)
+}
+
+/// Refuse the file at `path` if its schema could run SQL the file chose,
+/// without writing to it. What a read-only connection cannot answer (a journal
+/// to roll back first, a damaged file) is left to the connection that repairs.
+fn refuse_hostile_schema_at(path: &Path) -> Result<()> {
+    let Ok(conn) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        return Ok(());
+    };
+    match schema_is_readable(&conn) {
+        Ok(_) => Ok(()),
+        // A hot rollback journal needs RW access before the schema can be read.
+        Err(error)
+            if error
+                .chain()
+                .filter_map(|cause| cause.downcast_ref::<rusqlite::Error>())
+                .filter_map(rusqlite::Error::sqlite_error_code)
+                .any(|code| matches!(code, rusqlite::ErrorCode::ReadOnly)) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
 
 /// Whether the file at `path` starts with SQLite's header. A cheap filter for
 /// the backup list, not a check that the file opens.

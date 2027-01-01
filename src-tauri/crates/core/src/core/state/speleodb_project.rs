@@ -87,8 +87,8 @@ fn build_create_body(params: &SpeleoPublishParams) -> serde_json::Value {
 impl AppState {
     /// Fold an SDB-authoritative project name into the OPEN local `.stalx` WITHOUT
     /// setting the dirty bit ([#206]/[#216]): update the in-memory project, persist it
-    /// directly (`db.save_project` bypasses the command/undo/dirty path and never
-    /// touches the `speleo_link` table), and refresh the link's cached `project_name`.
+    /// via `db.save_project_name` (leaving sections and ignored warnings intact),
+    /// and refresh the link's cached `project_name`.
     /// Best-effort - a failure is logged, never surfaced (the server write already
     /// landed). Locks project → database in that order (mirrors `speleodb_render_tml`).
     pub(super) fn speleodb_fold_local_name(
@@ -122,7 +122,7 @@ impl AppState {
         }
         if open.name != name {
             open.name = name.to_owned();
-            if let Err(error) = db.save_project(open) {
+            if let Err(error) = db.save_project_name(name) {
                 tracing::warn!(%error, "could not persist the SpeleoDB project name");
             }
         }

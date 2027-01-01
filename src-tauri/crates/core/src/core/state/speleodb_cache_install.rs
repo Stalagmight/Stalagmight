@@ -56,9 +56,8 @@ pub(super) fn stage_download(
         .map_err(|e| SpeleoDbError::Io(e.to_string()))?
         .into_temp_path();
     std::fs::copy(source, &staged).map_err(|e| SpeleoDbError::Io(e.to_string()))?;
-    Database::check_schema_at(&staged).map_err(|e| {
-        SpeleoDbError::Parse(format!("the downloaded project file was refused: {e:#}"))
-    })?;
+    // Newer first: such a file may hold schema objects this build refuses, or be
+    // no SQLite database at all, and the remedy the user needs is the update.
     Database::check_not_newer_at(&staged).map_err(|newer| {
         SpeleoDbError::NewerSchema(crate::persistence::NewerSchema {
             file: dest
@@ -67,6 +66,9 @@ pub(super) fn stage_download(
                 .unwrap_or_default(),
             ..newer
         })
+    })?;
+    Database::check_schema_at(&staged).map_err(|e| {
+        SpeleoDbError::Parse(format!("the downloaded project file was refused: {e:#}"))
     })?;
     if matches!(undo, InheritedUndo::Drop) {
         drop_inherited_undo(&staged)?;
@@ -97,6 +99,9 @@ impl AppState {
         generation: u64,
     ) -> Result<HashMap<String, String>, SpeleoDbError> {
         if policy == LocalEditsPolicy::Protect {
+            if dest.exists() {
+                Database::check_not_newer_at(dest).map_err(SpeleoDbError::NewerSchema)?;
+            }
             self.guard_local_edits(project_id, dest)?;
         }
         let staged = stage_download(source, dest, undo, sync_staged_file)?;

@@ -650,8 +650,8 @@ impl AppState {
         if probe_ownership(&ctx)? == Ownership::Foreign {
             return Ok(Vec::new());
         }
-        let store =
-            PlnxStore::open(&ctx.path).map_err(|e| format!("Could not open dive plans: {e}"))?;
+        let store = PlnxStore::open_readonly(&ctx.path)
+            .map_err(|e| format!("Could not open dive plans: {e}"))?;
         let rows = store
             .list()
             .map_err(|e| format!("Could not read dive plans: {e}"))?;
@@ -668,8 +668,8 @@ impl AppState {
         if probe_ownership(&ctx)? == Ownership::Foreign {
             return Err("These dive plans belong to a different project.".to_string());
         }
-        let store =
-            PlnxStore::open(&ctx.path).map_err(|e| format!("Could not open dive plans: {e}"))?;
+        let store = PlnxStore::open_readonly(&ctx.path)
+            .map_err(|e| format!("Could not open dive plans: {e}"))?;
         let row = store
             .get(id)
             .map_err(|e| format!("Could not read the dive plan: {e}"))?
@@ -1195,6 +1195,68 @@ mod tests {
             .unwrap();
         assert_eq!(meta.name, "New");
         assert!(plnx_path.exists(), "post-save the sidecar lands normally");
+    }
+
+    /// A session whose saved project sits at `dir/cave.stalx`, and the path of its
+    /// `.plnx` with one plan of payload version `plan_version` in it.
+    fn state_with_a_plan(dir: &TempDir, plan_version: i32) -> (AppState, PathBuf) {
+        let mut project = Project::new("Mine".to_string(), None);
+        project.file_path = Some(dir.path().join("cave.stalx"));
+        let path = dir.path().join("cave.plnx");
+        let store = PlnxStore::open(&path).unwrap();
+        store
+            .ensure_identity(&project.created_at.to_rfc3339(), "Mine")
+            .unwrap();
+        store
+            .insert("Deep push", "2026-01-01T00:00:00Z", plan_version, "{}")
+            .unwrap();
+        let state = AppState::new().unwrap();
+        *state.project.lock().unwrap() = Some(project);
+        (state, path)
+    }
+
+    /// Listing and loading plans must not write: the panel lists them on every
+    /// project open, and the project may sit on media nobody can write to.
+    #[cfg(unix)]
+    #[test]
+    fn plans_beside_a_project_on_read_only_media_list_and_load() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = TempDir::new().unwrap();
+        let (state, path) = state_with_a_plan(&temp, 1);
+        let before = std::fs::read(&path).unwrap();
+        let mode = |path: &std::path::Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&path, 0o444);
+        mode(temp.path(), 0o555);
+
+        let list = state.list_dive_plans();
+        let plan = state.load_dive_plan(1);
+
+        mode(temp.path(), 0o755);
+        assert_eq!(list.unwrap().len(), 1);
+        assert_eq!(plan.unwrap().meta.name, "Deep push");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    /// Every field this build does not know would come back as its default, so
+    /// the plan is refused with the remedy, and a save cannot replace it.
+    #[test]
+    fn a_plan_a_newer_version_saved_is_refused_and_kept() {
+        let temp = TempDir::new().unwrap();
+        let (state, path) = state_with_a_plan(&temp, DIVE_PLAN_SCHEMA_VERSION as i32 + 1);
+
+        let load = state.load_dive_plan(1).unwrap_err();
+        assert!(load.contains("Update Stalagmight to open it."), "{load}");
+
+        let snapshot: DivePlanSnapshot = serde_json::from_str("{}").unwrap();
+        let save = state
+            .save_dive_plan(Some(1), "Mine now".to_string(), snapshot)
+            .unwrap_err();
+        assert!(save.contains("Update Stalagmight to open it."), "{save}");
+        let listed = state.list_dive_plans().unwrap();
+        assert_eq!(listed[0].name, "Deep push");
+        assert!(path.exists());
     }
 
     #[test]

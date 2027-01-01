@@ -2767,7 +2767,7 @@
       "dismiss": "Dismiss"
     },
     "historyDiscarded": {
-      "lead": "Edit history could not be read and was discarded.",
+      "lead": "Some of the edit history could not be read and was discarded.",
       "detail": "Your survey data is unaffected. The next save replaces the unreadable history.",
       "dismiss": "Dismiss"
     }

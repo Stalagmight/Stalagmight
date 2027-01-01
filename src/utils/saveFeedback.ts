@@ -2,8 +2,10 @@ import { useProjectStore } from '../store/projectStore';
 import { useUIStore } from '../store/uiStore';
 import {
   classifySaveError,
+  namesItsOwnCause,
   stripSaveErrorMarker,
   IGNORES_UNREADABLE,
+  SAVE_WOULD_LOSE_DATA,
   type SaveErrorKind,
 } from './saveErrors';
 import { trackDialogComplete } from './telemetry';
@@ -49,7 +51,7 @@ export function surfaceSaveFailure(
   opts?: { skipIntegrityRouting?: boolean; title?: string },
 ): void {
   const routesToIntegrity =
-    !opts?.skipIntegrityRouting && classifySaveError(error) !== 'ignores-unreadable';
+    !opts?.skipIntegrityRouting && !namesItsOwnCause(classifySaveError(error));
   if (routesToIntegrity && useProjectStore.getState().integritySaveBlocked) {
     useProjectStore.getState().openIntegrityDialog();
     return;
@@ -61,6 +63,7 @@ export function surfaceSaveFailure(
   openDialog('error', {
     message: saveFailureMessage(kind, error),
     title: opts?.title ?? i18n.t('dialogs.saveFailure.title'),
+    ...(kind === 'would-lose-data' && { hideReportHint: true }),
   });
 }
 
@@ -79,6 +82,8 @@ function saveFailureMessage(kind: SaveErrorKind, error: string): string {
     // Already a full sentence from the backend; only its routing marker comes off.
     case 'ignores-unreadable':
       return stripSaveErrorMarker(error, IGNORES_UNREADABLE);
+    case 'would-lose-data':
+      return stripSaveErrorMarker(error, SAVE_WOULD_LOSE_DATA);
     default:
       return error;
   }
@@ -105,7 +110,7 @@ export function shouldShowAutosaveBanner(state: {
   integrityIssueCount: number;
 }): boolean {
   if (state.autosaveFailure === null) return false;
-  if (state.autosaveFailureKind === 'ignores-unreadable') return true;
+  if (namesItsOwnCause(state.autosaveFailureKind)) return true;
   return !(state.integritySaveBlocked && state.integrityIssueCount > 0);
 }
 
@@ -124,6 +129,8 @@ export function autosaveFailureMessage(error?: string | null): string {
       return i18n.t('banners.autosave.pathTooLong');
     case 'ignores-unreadable':
       return stripSaveErrorMarker(error ?? '', IGNORES_UNREADABLE);
+    case 'would-lose-data':
+      return stripSaveErrorMarker(error ?? '', SAVE_WOULD_LOSE_DATA);
     default:
       return error ?? i18n.t('banners.autosave.genericFailure');
   }

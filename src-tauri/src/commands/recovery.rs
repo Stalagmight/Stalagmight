@@ -164,6 +164,29 @@ mod tests {
         );
     }
 
+    /// A JSON project looks damaged to SQLite, which is what a restore is for. It
+    /// is neither replaced by a backup nor installed from one.
+    #[test]
+    fn a_restore_leaves_json_projects_alone() {
+        let json = br#"{"format":"stalx","version":2,"solver":1}"#;
+        for (project_is_json, named) in [(true, "cave.stalx"), (false, "cave.stalx.backup")] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let project = project_file(dir.path(), "cave.stalx", SCHEMA_VERSION);
+            let backup = project_file(dir.path(), "cave.stalx.backup", SCHEMA_VERSION);
+            std::fs::write(if project_is_json { &project } else { &backup }, json).unwrap();
+            let before = std::fs::read(&project).unwrap();
+
+            let err = restore_from_backup(project.clone(), backup).unwrap_err();
+
+            assert!(
+                err.contains(&format!("\"{named}\" was saved by a newer version")),
+                "{err}"
+            );
+            assert_eq!(std::fs::read(&project).unwrap(), before);
+            assert!(!project.with_extension("stalx.pre-restore").exists());
+        }
+    }
+
     /// The restore is still for damaged files: one that is not even a database
     /// is restored over as before.
     #[test]

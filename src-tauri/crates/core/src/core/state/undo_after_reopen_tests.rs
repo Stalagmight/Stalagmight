@@ -12,11 +12,13 @@
 use std::path::{Path, PathBuf};
 
 use super::AppState;
+use crate::core::undo::UndoData;
 use crate::core::Command;
 use crate::models::{
-    CombinePick, CombineSectionsOptions, SectionId, ShotData, SplitAt, SplitSectionOptions,
-    SplitSide, StationRef,
+    CombinePick, CombineSectionsOptions, Project, SectionId, ShotData, SplitAt,
+    SplitSectionOptions, SplitSide, StationRef,
 };
+use crate::persistence::Database;
 
 fn shot(azimuth: f64, length: f64) -> ShotData {
     ShotData {
@@ -308,4 +310,74 @@ fn a_split_of_an_added_section_undone_after_a_reopen_keeps_every_shot_uuid() {
         );
         assert!(result.success, "{:?}", result.error);
     });
+}
+
+/// One history row as a file stores it.
+fn stored_row(name: &str) -> (String, String, Option<String>) {
+    let undo = UndoData::InverseCommand(Command::CreateProject {
+        name: name.to_string(),
+        location: None,
+    });
+    (
+        serde_json::to_string(&Command::DeleteSection { section_id: 1 }).unwrap(),
+        serde_json::to_string(&undo).unwrap(),
+        None,
+    )
+}
+
+/// The full load wants a sink for its progress events; nothing listens here.
+struct NullSink;
+
+impl crate::core::events::EventSink for NullSink {
+    fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+
+    fn with_app_state(&self, _f: Box<dyn FnOnce(&AppState) + Send>) -> bool {
+        false
+    }
+}
+
+/// An entry from a command this build does not have ends the history there, in
+/// either stack and on both load paths, and the user is told.
+#[test]
+fn a_history_with_an_unreadable_entry_loads_only_what_is_newer() {
+    let _config = crate::test_helpers::isolated_config();
+    let unreadable = || {
+        (
+            r#"{"type":"a_command_from_elsewhere"}"#.to_string(),
+            stored_row("x").1,
+            None,
+        )
+    };
+    let readable = || vec![stored_row("a"), stored_row("b"), stored_row("c")];
+    let mut holed = readable();
+    holed.insert(1, unreadable());
+
+    for (undo, redo, kept, discarded) in [
+        (readable(), readable(), (3, 3), false),
+        (holed.clone(), readable(), (2, 3), true),
+        (readable(), holed, (3, 2), true),
+        (vec![stored_row("a"), unreadable()], vec![], (0, 0), true),
+    ] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("cave.stalx");
+        let mut db = Database::open(&path).unwrap();
+        db.save_project(&Project::new("Cave".to_string(), None))
+            .unwrap();
+        db.replace_history_stacks_with_timestamps(undo, redo)
+            .unwrap();
+        drop(db);
+
+        for full_load in [false, true] {
+            let state = AppState::new().unwrap();
+            if full_load {
+                state.set_event_sink(std::sync::Arc::new(NullSink));
+                state.do_load_project_full(path.clone()).unwrap();
+            } else {
+                assert!(state.open_project(path.clone()).success);
+            }
+            let stack = state.undo_stack.lock().unwrap();
+            assert_eq!((stack.len(), stack.redo_len()), kept, "full: {full_load}");
+            assert_eq!(state.history_discarded(), discarded, "full: {full_load}");
+        }
+    }
 }

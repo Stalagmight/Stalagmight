@@ -6,6 +6,7 @@ use rusqlite::{params, Connection, MAIN_DB};
 use crate::models::FEATURE_ID_STRIDE;
 
 use super::datum_extras::CREATE_DATUM_EXTRAS;
+use super::integrity::ConstraintsOff;
 use super::shot_credits::CREATE_CREDIT_TABLES;
 use super::station_texts::CREATE_STATION_NAMES;
 use super::{Database, SCHEMA_VERSION, UNDO_FORMAT_SAFE_VERSION};
@@ -811,7 +812,7 @@ impl Database {
     pub(super) fn migrate_undo_redo_to_blob(&self) -> Result<()> {
         tracing::info!("Migrating undo/redo tables to BLOB columns (v2→v3)");
 
-        self.conn.execute("PRAGMA foreign_keys = OFF;", [])?;
+        let _constraints_off = ConstraintsOff::on(&self.conn)?;
         let tx = self.conn.unchecked_transaction()?;
 
         for table in &["undo_stack", "redo_stack"] {
@@ -863,7 +864,6 @@ impl Database {
         }
 
         tx.commit()?;
-        self.enable_foreign_keys()?;
         Ok(())
     }
 
@@ -1178,7 +1178,7 @@ impl Database {
     }
 
     /// Ensure schema migrations are applied and user_version is current.
-    pub(super) fn ensure_schema_version(&mut self) -> Result<()> {
+    pub(super) fn ensure_schema_version(&self) -> Result<()> {
         // Two different claims, and only one of them is evidence that migrations
         // RAN. `PRAGMA user_version` is written by this app in exactly two places:
         // at the end of a completed migration chain (below), and on a file it just
@@ -1327,16 +1327,14 @@ impl Database {
             // The persisted undo history has to go with it, for the same reason
             // v11->v12 and v12->v13 drop theirs. `Command` is an internally
             // tagged enum with no catch-all, so a stored
-            // `{"type":"apply_collab_changes"}` entry no longer deserializes -
-            // and `load_from_persisted_with_timestamps` skips a bad entry
-            // WITHOUT truncating, keeping the entries on both sides. That
-            // leaves a HOLE: the surviving older entries (position-keyed
-            // `ShotSnapshot`s, and the `ProjectSnapshotPair` the apply itself
-            // wrote) would replay against a tree that still carries the applied
-            // changes, silently reverting them or shifting every station past
-            // the apply's inserts. `UNDO_FORMAT_SAFE_VERSION` is 7, so a v14
-            // file reaches here with its stacks intact and would hit exactly
-            // that. The history is not worth the risk.
+            // `{"type":"apply_collab_changes"}` entry no longer deserializes. A
+            // load cuts the stack there, because the older entries
+            // (position-keyed `ShotSnapshot`s, and the `ProjectSnapshotPair` the
+            // apply itself wrote) would replay against a tree that still carries
+            // the applied changes. Dropping the stacks here keeps that load from
+            // reporting a damaged history when an upgrade is what retired it.
+            // `UNDO_FORMAT_SAFE_VERSION` is 7, so a v14 file reaches here with
+            // its stacks intact.
             self.drop_legacy_undo_history()?;
         }
         if current < 16 {
@@ -1405,8 +1403,7 @@ impl Database {
         // the user's own Jump/Reference choices. Ongoing corruption of real user
         // data beats a hypothetical lying row. The same stamp is what keeps a
         // genuine pre-v2 file (row says 1) from re-running
-        // `rebuild_tables_with_foreign_keys`, whose copy omits `shots.uuid`, on
-        // every single open.
+        // `rebuild_tables_with_foreign_keys` on every single open.
         if !(claimed_only && current >= SCHEMA_VERSION) {
             self.set_user_version(SCHEMA_VERSION)?;
             // Keep project-level schema_version in sync with PRAGMA user_version.

@@ -26,6 +26,7 @@ import {
   FS_PATH_TOO_LONG,
   FS_PERMISSION_DENIED,
   IGNORES_UNREADABLE,
+  SAVE_WOULD_LOSE_DATA,
 } from '../saveErrors';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
@@ -105,6 +106,25 @@ describe('surfaceSaveFailure', () => {
     expect(data.message).not.toContain(IGNORES_UNREADABLE);
     expect(data.message).toContain('list of ignored warnings could not be read');
     expect(data.message).toContain('the file on disk is unchanged');
+  });
+
+  it('shows a would-lose-data refusal with hideReportHint even when save-blocked', () => {
+    useProjectStore.setState({ integritySaveBlocked: true });
+    const openDialog = vi.fn();
+
+    surfaceSaveFailure(
+      `${SAVE_WOULD_LOSE_DATA}: Can't save: link could not be read.`,
+      openDialog
+    );
+
+    expect(useProjectStore.getState().integrityDialogOpen).toBe(false);
+    expect(openDialog).toHaveBeenCalledWith(
+      'error',
+      expect.objectContaining({
+        message: "Can't save: link could not be read.",
+        hideReportHint: true,
+      })
+    );
   });
 
   it('does nothing when there is no error and the project is not save-blocked', () => {

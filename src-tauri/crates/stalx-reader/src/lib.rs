@@ -36,7 +36,9 @@
 //! allocation failure abort the process, which no error type can contain.
 //!
 //! Files written by a newer schema than this crate knows are refused with
-//! [`ReadError::NewerSchema`]; upgrade the crate to read them.
+//! [`ReadError::NewerSchema`]; upgrade the crate to read them. That includes the
+//! JSON `.stalx` format, reported as the first version past
+//! [`SUPPORTED_SCHEMA_VERSION`].
 //!
 //! ```no_run
 //! let survey = stalx_reader::read_file(std::path::Path::new("project.stalx"))?;
@@ -53,7 +55,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use stalagmight_models::ClassifyScope;
-use stalagmight_persistence::persistence::{refused_schema_object, Database, SCHEMA_VERSION};
+use stalagmight_persistence::persistence::{
+    check_header_not_newer, refused_schema_object, Database, SCHEMA_VERSION,
+};
 
 pub use survey::{
     CorrectionSource, Direction, LoopClosure, North, Person, Section, Shot, ShotKind,
@@ -402,6 +406,12 @@ fn read_copy(copy: &Path, options: &ReadOptions) -> Result<Survey, ReadError> {
     // and every post-load phase checks it before starting.
     let expires = Instant::now() + options.deadline;
     let max_value_bytes = i32::try_from(options.max_file_bytes).unwrap_or(i32::MAX);
+    // Before SQLite sees the file: a newer one may hold schema objects `inspect`
+    // refuses, and a JSON one is no database at all.
+    check_header_not_newer(copy).map_err(|newer| ReadError::NewerSchema {
+        found: newer.found,
+        supported: newer.supported,
+    })?;
     let schema_version = inspect(
         copy,
         max_value_bytes,

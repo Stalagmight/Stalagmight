@@ -2396,6 +2396,11 @@ function useNetworkStatus() {
 3. Export Salvageable Data
 4. Cancel
 
+Repair and salvage refuse, before writing anything, a file a newer version saved and
+a file whose schema could run SQL of its own (a view, trigger, generated column or
+similar, which Stalagmight never creates). A file too damaged for its schema to be read
+is not repaired; the salvage still runs and lists what it could not read.
+
 #### Restore from Backup
 The dialog offers the files beside the project named after it plus a suffix
 that contains `.backup` or ends in `.tmp` (`cave.stalx.backup`,
