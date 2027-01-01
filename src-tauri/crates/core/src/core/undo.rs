@@ -230,6 +230,10 @@ pub struct UndoStack {
     /// The inherited-history watermark (#303): a new entry is stamped after
     /// it, so the push's cut of inherited entries never takes it.
     inherited_through: Option<DateTime<Utc>>,
+    /// Monotonic floor across every timestamp issued or pushed on this stack,
+    /// preserved across undo/redo so replacing an undone edit never reuses its
+    /// cutoff timestamp.
+    last_issued_stamp: Option<DateTime<Utc>>,
 }
 
 impl Default for UndoStack {
@@ -253,6 +257,7 @@ impl UndoStack {
             count_byte_budget: LOCAL_UNDO_BYTE_BUDGET_BYTES,
             depth_limit: DepthLimit::Count(history_limit),
             inherited_through: None,
+            last_issued_stamp: None,
         }
     }
 
@@ -299,14 +304,19 @@ impl UndoStack {
         self.inherited_through
     }
 
-    /// The next entry's time: now, but strictly after the newest undo entry
-    /// and the inherited watermark (timestamps strictly increase).
+    /// The next entry's time: now, but strictly after the newest undo entry,
+    /// the inherited watermark, and any timestamp already issued on this stack
+    /// (timestamps strictly increase even across undo/redo).
     pub fn next_stamp(&self) -> DateTime<Utc> {
         let now = Utc::now();
-        let floor = match (self.newest_stamp(), self.inherited_through) {
-            (Some(prev), Some(mark)) => Some(prev.max(mark)),
-            (prev, mark) => prev.or(mark),
-        };
+        let floor = [
+            self.newest_stamp(),
+            self.inherited_through,
+            self.last_issued_stamp,
+        ]
+        .into_iter()
+        .flatten()
+        .max();
         match floor {
             Some(prev) if prev >= now => prev + chrono::Duration::nanoseconds(1),
             _ => now,
@@ -314,7 +324,7 @@ impl UndoStack {
     }
 
     pub fn newest_stamp(&self) -> Option<DateTime<Utc>> {
-        self.undo.back().map(UndoEntry::timestamp)
+        self.undo.iter().map(UndoEntry::timestamp).max()
     }
 
     /// Record a new step: stamp it, encode it, push it, clear the redo
@@ -353,6 +363,8 @@ impl UndoStack {
     }
 
     fn push_undo_tracked(&mut self, entry: UndoEntry) {
+        let stamp = entry.timestamp();
+        self.last_issued_stamp = Some(self.last_issued_stamp.map_or(stamp, |prev| prev.max(stamp)));
         self.undo_bytes = self.undo_bytes.saturating_add(entry.bytes());
         self.undo.push_back(entry);
     }
@@ -369,6 +381,7 @@ impl UndoStack {
         self.undo.clear();
         self.undo_bytes = 0;
         self.clear_redo();
+        self.last_issued_stamp = None;
     }
 
     pub fn clear_redo(&mut self) {
@@ -380,11 +393,20 @@ impl UndoStack {
     /// clear-on-push and the inherited cut) and the redo branch. Returns how
     /// many undo entries went.
     pub fn drop_entries_up_to(&mut self, cutoff: DateTime<Utc>) -> usize {
-        let keep_from = self.undo.partition_point(|e| e.timestamp() <= cutoff);
-        let dropped: usize = self.undo.drain(..keep_from).map(|e| e.bytes()).sum();
-        self.undo_bytes = self.undo_bytes.saturating_sub(dropped);
+        let mut dropped = 0usize;
+        let mut dropped_bytes = 0usize;
+        self.undo.retain(|entry| {
+            if entry.timestamp() <= cutoff {
+                dropped += 1;
+                dropped_bytes = dropped_bytes.saturating_add(entry.bytes());
+                false
+            } else {
+                true
+            }
+        });
+        self.undo_bytes = self.undo_bytes.saturating_sub(dropped_bytes);
         self.clear_redo();
-        keep_from
+        dropped
     }
 
     pub fn peek_undo(&self) -> Option<&UndoEntry> {
@@ -597,6 +619,7 @@ impl UndoStack {
         let redo = decode_all(&history.redo)?;
         self.undo_bytes = undo.iter().map(UndoEntry::bytes).sum();
         self.redo_bytes = redo.iter().map(UndoEntry::bytes).sum();
+        self.last_issued_stamp = undo.iter().chain(&redo).map(UndoEntry::timestamp).max();
         self.undo = undo;
         self.redo = redo;
         self.enforce_depth_limit();
@@ -679,5 +702,45 @@ mod persisted_window_tests {
         let h = stack.persisted_window(Some(20));
         assert_eq!(h.undo.len(), 1);
         assert_eq!(h.redo.len(), 1);
+    }
+
+    #[test]
+    fn replacement_edit_after_undo_under_future_watermark_stays_strictly_newer() {
+        let mut stack = UndoStack::new();
+        let watermark = DateTime::parse_from_rfc3339("2099-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        stack.set_inherited_through(Some(watermark));
+
+        let history_entry = |label: &str| HistoryEntry {
+            timestamp: Utc::now(),
+            kind: "edit".to_string(),
+            label: label.to_string(),
+            label_parts: Vec::new(),
+            refs: HistoryRefs::default(),
+            preview: RecordedPreview::default(),
+            changes: Changeset::default(),
+        };
+
+        // Record edit A during/before an upload: stamped strictly after watermark.
+        stack.record(history_entry("edit-A")).unwrap();
+        let stamp_a = stack.peek_undo().unwrap().timestamp();
+        assert!(stamp_a > watermark);
+
+        // Undo edit A and record replacement edit B while upload with cutoff `stamp_a` is in flight.
+        let undone = stack.pop_undo().unwrap();
+        stack.push_redo(undone);
+        stack.record(history_entry("edit-B")).unwrap();
+        let stamp_b = stack.peek_undo().unwrap().timestamp();
+        assert!(
+            stamp_b > stamp_a,
+            "replacement edit B ({stamp_b}) must be strictly newer than undone edit A ({stamp_a})"
+        );
+
+        // Confirmed-push cleanup cuts through `stamp_a`: edit B must survive.
+        let dropped = stack.drop_entries_up_to(stamp_a);
+        assert_eq!(dropped, 0);
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack.peek_undo().unwrap().entry.label, "edit-B");
     }
 }
